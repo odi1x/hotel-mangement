@@ -9,13 +9,11 @@
  *
  * What is stored:
  *   - `locations` — the buildings, in the order the desk wants them.
- *   - `units`     — for each building, its units in the order the desk
- *                   wants them. A unit belongs to one building, so its
- *                   place is described inside that building only.
- *
- * Both layouts read the same two lists, so dragging a unit in the timeline
- * moves it in the monthly grid's rail, and dragging a building moves its
- * whole shelf of units in both.
+ *   - `units`     — every unit, in one list, in the order the desk wants
+ *                   them. The timeline shows that list as it is: one
+ *                   flat table of rooms, no groups. The monthly grid
+ *                   reads the same list through the buildings, so a unit
+ *                   moved in the timeline keeps its place in the grid.
  *
  * Storage is localStorage, scoped to the tenant (the admin's id) so two
  * properties sharing a browser never inherit each other's arrangement.
@@ -23,7 +21,8 @@
  * moving it to the API later is a change in one file.
  */
 
-const KEY = 'rentflow:availability-order:v1';
+const KEY = 'rentflow:availability-order:v2';
+const LEGACY_KEY = 'rentflow:availability-order:v1';
 
 export const NO_LOCATION = '__no_location__';
 
@@ -39,24 +38,59 @@ export function orderScope(user) {
   return String(user.adminId || user.userId || user.id || 'default');
 }
 
-const emptyOrder = () => ({ locations: [], units: {} });
+const emptyOrder = () => ({ locations: [], units: [] });
+
+const stringList = (value) =>
+  Array.isArray(value) ? value.filter((x) => typeof x === 'string') : [];
+
+function parse(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      locations: stringList(parsed.locations),
+      units: stringList(parsed.units),
+    };
+  } catch {
+    return emptyOrder();
+  }
+}
+
+/**
+ * The first version kept a list of units PER BUILDING. The flat list
+ * replaces it, so the old arrangement is flattened in the order the desk
+ * had already chosen: buildings first (in their own order), then anything
+ * the old list did not mention.
+ */
+function parseLegacy(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    const locations = stringList(parsed.locations);
+    const map = parsed.units && typeof parsed.units === 'object' ? parsed.units : {};
+    const units = [];
+    const push = (id) => {
+      if (typeof id === 'string' && !units.includes(id)) units.push(id);
+    };
+    locations.forEach((key) => stringList(map[key]).forEach(push));
+    Object.keys(map).forEach((key) => {
+      if (!locations.includes(key)) stringList(map[key]).forEach(push);
+    });
+    return { locations, units };
+  } catch {
+    return emptyOrder();
+  }
+}
 
 export function loadOrder(scope) {
   try {
     const raw = window.localStorage.getItem(`${KEY}:${scope}`);
-    if (!raw) return emptyOrder();
-    const parsed = JSON.parse(raw);
-    const units = {};
-    if (parsed.units && typeof parsed.units === 'object') {
-      Object.keys(parsed.units).forEach((key) => {
-        const list = parsed.units[key];
-        if (Array.isArray(list)) units[key] = list.filter((x) => typeof x === 'string');
-      });
+    if (raw) return parse(raw);
+    const legacy = window.localStorage.getItem(`${LEGACY_KEY}:${scope}`);
+    if (legacy) {
+      const migrated = parseLegacy(legacy);
+      saveOrder(scope, migrated);
+      return migrated;
     }
-    return {
-      locations: Array.isArray(parsed.locations) ? parsed.locations.filter((x) => typeof x === 'string') : [],
-      units,
-    };
+    return emptyOrder();
   } catch {
     return emptyOrder();
   }
@@ -66,7 +100,7 @@ export function saveOrder(scope, order) {
   try {
     window.localStorage.setItem(`${KEY}:${scope}`, JSON.stringify({
       locations: order.locations || [],
-      units: order.units || {},
+      units: order.units || [],
     }));
   } catch {
     /* a full or blocked store must never break the table */
@@ -98,7 +132,7 @@ export function applyOrder(items, order, keyOf) {
  *
  * The subset is what the operator sees (the units of one building that
  * pass the current filter, say); the bigger list is the order that gets
- * stored (every unit of that building). `from` and `to` are indices in the
+ * stored (every unit of the property). `from` and `to` are indices in the
  * subset, and the item lands where the item it was dropped on used to be.
  */
 export function moveWithin(list, subset, from, to) {

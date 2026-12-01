@@ -532,50 +532,13 @@
      stuck on the wrong plate — and it stays for the plate that is open. */
   /* ---- Noon: a day is two halves -----------------------------------------
       A guest leaves in the morning and arrives in the afternoon, so the
-      day has a seam in the middle of it. The table draws that seam: a
-      stay that ends on the 21st uses the morning half of the 21st, and a
-      stay that starts on the 21st uses the afternoon half of the same
-      day. Two stays that meet on one day touch at the line instead of
-      landing on top of each other. */
-  .noon-split {
-    position: relative;
-  }
-  .noon-split::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 50%;
-    width: 1px;
-    transform: translateX(-0.5px);
-    background: rgba(17, 17, 17, 0.09);
-    pointer-events: none;
-  }
-  .dark .noon-split::after {
-    background: rgba(255, 255, 255, 0.11);
-  }
-
-  /* The two ends of a stay being drawn, seen while a drag is in progress:
-      the first day is half taken (its afternoon), the last day is half
-      taken (its morning). The accent mark sits exactly on the seam, where
-      the room changes hands. */
-  .stay-from {
-    background-image: linear-gradient(to left, transparent 50%, rgb(var(--accent-rgb) / 0.14) 50%);
-  }
-  .stay-to {
-    background-image: linear-gradient(to right, transparent 50%, rgb(var(--accent-rgb) / 0.14) 50%);
-  }
-  .stay-edge::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 50%;
-    width: 2px;
-    transform: translateX(-1px);
-    background: rgb(var(--accent-rgb));
-    pointer-events: none;
-  }
+      day has a seam in the middle of it. The table does NOT draw that
+      seam as a line — a line would split every cell into two boxes and
+      the table would read as a spreadsheet. The seam is only ever said
+      by the STAY: it begins in the middle of its first day (the
+      afternoon half — the left one, because the table runs right to
+      left) and ends in the middle of its last day (the morning half —
+      the right one). The rounded cap of the bar is the whole sign. */
 
   /* ---- Reservation pill ----------------------------------------------------
       A pill too narrow for a name becomes a plain bar of the unit's
@@ -588,6 +551,19 @@
     .stay-pill-label {
       display: none;
     }
+  }
+
+  /* ---- The stay being drawn -----------------------------------------------
+      While a new stay is dragged out, the table shows the stay itself —
+      the same shape it will have: a bar that starts in the middle of the
+      arrival day and ends in the middle of the departure day, with a
+      rounded cap at each end. It is a drawing, not a control, so the
+      pointer passes straight through it. */
+  .stay-preview {
+    background: rgb(var(--accent-rgb) / 0.18);
+    border: 1px solid rgb(var(--accent-rgb) / 0.5);
+    border-radius: 999px;
+    pointer-events: none;
   }
 
   /* ---- Ordering grips ------------------------------------------------------
@@ -620,7 +596,8 @@
       opacity: 0;
     }
     .ord-row:hover > .ord-grip,
-    .ord-grip:focus-visible {
+    .ord-grip:focus-visible,
+    .ord-grip[data-active='true'] {
       opacity: 1;
     }
   }

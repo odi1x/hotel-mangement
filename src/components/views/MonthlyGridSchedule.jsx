@@ -152,6 +152,10 @@ export default function MonthlyGridSchedule({
   onOpenBooking,
   onOpenBookingDetails,
 }) {
+  // The building sections start FOLDED. The monthly grid is a long page —
+  // one calendar per building — and the desk opens the building it is
+  // working on rather than scrolling past every other one. A building the
+  // desk opens is remembered until the page is closed.
   const [collapsed, setCollapsed] = useState({});
   // Which unit is open inside each building. Defaults to the building's
   // first unit so the screen opens on a real calendar instead of a void.
@@ -209,12 +213,17 @@ export default function MonthlyGridSchedule({
   });
 
   const todayDay = floorDay(new Date());
-  const allCollapsed = groups.length > 0 && groups.every((g) => collapsed[g.key]);
 
-  const toggleGroup = (key) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  // A building with no answer in the map is folded.
+  const isCollapsedFor = (key) => (collapsed[key] === undefined ? true : !!collapsed[key]);
+  const allCollapsed = groups.length > 0 && groups.every((g) => isCollapsedFor(g.key));
+
+  const toggleGroup = (key) => setCollapsed((prev) => ({ ...prev, [key]: !isCollapsedFor(key) }));
   const toggleAll = () => {
     if (allCollapsed) {
-      setCollapsed({});
+      const next = {};
+      groups.forEach((g) => { next[g.key] = false; });
+      setCollapsed(next);
       return;
     }
     const next = {};
@@ -307,7 +316,7 @@ export default function MonthlyGridSchedule({
 
       <div className="p-3 md:p-4 space-y-5">
         {groups.map((group, gi) => {
-          const isCollapsed = !!collapsed[group.key];
+          const isCollapsed = isCollapsedFor(group.key);
           const openId = openUnits[group.key] || group.units[0]?.id;
           const openApt = group.units.find((u) => u.id === openId);
           const panelId = `mg-cal-${gi}`;
@@ -324,6 +333,7 @@ export default function MonthlyGridSchedule({
                   <OrderGrip
                     label={`إعادة ترتيب ${group.name}`}
                     dragProps={locationDrag.gripProps(group.key)}
+                    active={locationDrag.dragId === group.key}
                   />
                 )}
                 <button
@@ -437,6 +447,7 @@ function UnitRail({ group, panelId, openId, darkMode, unitIndex, canReorder, onS
               <OrderGrip
                 label={`إعادة ترتيب ${apt.name}`}
                 dragProps={drag.gripProps(apt.id)}
+                active={drag.dragId === apt.id}
                 className="absolute top-1 start-1 z-10 rounded-md bg-canvas/85 backdrop-blur-sm"
               />
             )}
@@ -504,14 +515,8 @@ function UnitMonthCard({
 }) {
   const pal = UNIT_PALETTE[(unitIndex?.[apt.id] ?? 0) % UNIT_PALETTE.length];
   const unitColor = darkMode ? pal.dtx : pal.tx;
+  const unitFill = darkMode ? pal.dbg : pal.bg;
   const basePrice = Number(apt.basePrice) || 0;
-
-  // The card sits on `bg-canvas` (#ffffff), so a white bar would vanish into
-  // it and the reservation would read as loose floating text. The grid gives
-  // its neutral bars a stone fill instead — heavier than the timeline's, on
-  // purpose: here a bar is the only thing that says "this night is taken".
-  const neutralFill = darkMode ? '#201e1c' : '#f5f5f5';
-  const neutralBorder = darkMode ? '#3b3835' : '#d6d3d1';
 
   const cellBg = (isToday, isWeekend) => {
     if (isToday) return darkMode ? 'rgb(var(--accent-rgb) / 0.13)' : 'rgb(var(--accent-rgb) / 0.06)';
@@ -520,7 +525,35 @@ function UnitMonthCard({
   };
 
   const data = layout || { items: [], laneCount: 1, blocked: new Set(), segments: [], rowLanes: new Array(weekCount).fill(1), nightBooking: new Map() };
-  const sel = drag && drag.aptId === apt.id ? { lo: drag.lo, hi: drag.hi } : null;
+
+  // The stay being drawn, cut into one piece per week row — the same
+  // shape the reservation itself will have: it begins in the middle of
+  // the arrival day (the afternoon half — the left one, because the
+  // calendar runs right to left) and ends in the middle of the departure
+  // day (the morning half — the right one). The rounded cap is the whole
+  // sign; there is no line in the middle of a cell.
+  const selSegments = useMemo(() => {
+    if (!drag || drag.aptId !== apt.id) return [];
+    const out = [];
+    // The stay starts in the afternoon of its first day (the track after
+    // the morning one) and ends in the morning of its last day.
+    const first = 2 * drag.lo + 1;
+    const last = Math.max(first, 2 * drag.hi);
+    for (let w = 0; w < weekCount; w++) {
+      const rowFirst = w * 14;
+      const from = Math.max(first, rowFirst);
+      const to = Math.min(last, rowFirst + 13);
+      if (from > to) continue;
+      out.push({
+        row: w + 2,
+        from,
+        to,
+        starts: from === first,
+        ends: to === last,
+      });
+    }
+    return out;
+  }, [drag, apt.id, weekCount]);
 
   // A week row grows when two stays really do overlap in it.
   const rowHeights = data.rowLanes.map(
@@ -573,8 +606,6 @@ function UnitMonthCard({
           const isWeekend = cell.date.getDay() === 5 || cell.date.getDay() === 6;
           const isLastCol = cell.col === 7;
           const isLastRow = cell.row === weekCount + 1;
-          const inSel = !!sel && idx >= sel.lo && idx <= sel.hi;
-          const hasRange = inSel && sel.lo !== sel.hi;
 
           const dateLabel = cell.date.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' });
           const ariaLabel = booking
@@ -582,10 +613,9 @@ function UnitMonthCard({
             : `${dateLabel} — متاح`;
 
           const cellClasses = [
-            'noon-split relative flex flex-col justify-start p-1 select-none min-w-0',
+            'relative flex flex-col justify-start p-1 select-none min-w-0',
             isLastCol ? '' : 'border-l border-hairline-soft dark:border-hairline-dark-soft',
             isLastRow ? '' : 'border-b border-hairline-soft dark:border-hairline-dark-soft',
-            hasRange ? (idx === sel.lo ? 'stay-from stay-edge' : idx === sel.hi ? 'stay-to stay-edge' : '') : '',
           ].join(' ');
 
           // The number and the price share one line at the top of the cell.
@@ -617,11 +647,9 @@ function UnitMonthCard({
           const style = {
             gridRow: cell.row,
             gridColumn: `${1 + 2 * (cell.col - 1)} / span 2`,
-            backgroundColor: hasRange && idx > sel.lo && idx < sel.hi
-              ? 'rgb(var(--accent-rgb) / 0.14)'
-              : cell.inMonth
-                ? cellBg(isToday, isWeekend)
-                : (darkMode ? 'rgba(255,255,255,0.028)' : 'rgba(17,17,17,0.022)'),
+            backgroundColor: cell.inMonth
+              ? cellBg(isToday, isWeekend)
+              : (darkMode ? 'rgba(255,255,255,0.028)' : 'rgba(17,17,17,0.022)'),
           };
 
           if (!cell.inMonth) {
@@ -668,6 +696,29 @@ function UnitMonthCard({
           );
         })}
 
+        {/* The stay being drawn — it already has the shape it will keep. */}
+        {selSegments.map((seg) => {
+          const rowFirstHalf = (seg.row - 2) * 14;
+          return (
+            <div
+              key={`sel-${seg.row}`}
+              className="stay-preview"
+              style={{
+                gridRow: seg.row,
+                gridColumn: `${1 + (seg.from - rowFirstHalf)} / span ${seg.to - seg.from + 1}`,
+                height: 'var(--mg-pill-h)',
+                alignSelf: 'end',
+                marginBottom: '3px',
+                zIndex: 1,
+                borderStartStartRadius: seg.starts ? '999px' : 0,
+                borderEndStartRadius: seg.starts ? '999px' : 0,
+                borderStartEndRadius: seg.ends ? '999px' : 0,
+                borderEndEndRadius: seg.ends ? '999px' : 0,
+              }}
+            ></div>
+          );
+        })}
+
         {/* Reservation pills — painted over the cells they cover. */}
         {data.segments.map((seg) => {
           const b = seg.booking;
@@ -675,8 +726,8 @@ function UnitMonthCard({
           const isCurrent = !isPending && seg.startDay <= todayDay && seg.endDay >= todayDay;
           const isPast = !isPending && seg.endDay < todayDay;
 
-          let fill = neutralFill;
-          let brd = neutralBorder;
+          let fill = unitFill;
+          let brd = unitColor;
           let txt = darkMode ? '#e7e5e4' : '#1c1917';
           if (isCurrent) {
             fill = darkMode ? 'rgb(var(--accent-rgb) / 0.24)' : 'rgb(var(--accent-rgb) / 0.12)';
@@ -687,14 +738,6 @@ function UnitMonthCard({
           const nights = Math.max(1, seg.endDay - seg.startDay);
           const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
           const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices ? `${formatSAR(b.pricePerNight)} ر.س/ليلة · ` : ''}${statusTxt}`;
-
-          const radius = seg.starts && seg.ends
-            ? 'rounded-md'
-            : seg.starts
-              ? 'rounded-s-md rounded-e-none'
-              : seg.ends
-                ? 'rounded-e-md rounded-s-none'
-                : 'rounded-none';
 
           const lanes = data.rowLanes[seg.row - 2] || 1;
           // Every week row shares the same fourteen tracks, so a segment
@@ -717,13 +760,25 @@ function UnitMonthCard({
                 border: isPending
                   ? `1px dashed ${darkMode ? '#4a463f' : '#d6d3d1'}`
                   : `1px solid ${brd}`,
-                borderRight: isPending || !seg.starts ? undefined : `4px solid ${isCurrent ? 'rgb(var(--accent-rgb))' : unitColor}`,
+                // The rounded cap is the whole sign of noon: the stay
+                // begins in the middle of its first day (the afternoon
+                // half — the left one, because the calendar runs right to
+                // left) and ends in the middle of its last day (the
+                // morning half — the right one). The joint where a stay
+                // breaks over a week boundary stays square, so the run
+                // still reads as one reservation.
+                borderStartStartRadius: seg.starts ? '999px' : 0,
+                borderEndStartRadius: seg.starts ? '999px' : 0,
+                borderStartEndRadius: seg.ends ? '999px' : 0,
+                borderEndEndRadius: seg.ends ? '999px' : 0,
+                paddingInlineStart: seg.starts ? '12px' : undefined,
+                paddingInlineEnd: seg.ends ? '8px' : undefined,
                 opacity: isPast ? 0.55 : 1,
               }}
               title={tip}
               aria-label={tip.replace(/\n/g, ' — ')}
               onClick={() => onOpenBookingDetails(b)}
-              className={`stay-pill z-[1] flex items-center gap-1 px-1.5 overflow-hidden text-right transition-[filter] hover:brightness-95 ${radius} ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
+              className={`stay-pill z-[1] flex items-center gap-1 px-1.5 overflow-hidden text-right transition-[filter] hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
             >
               {isCurrent && (
                 <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * Reordering for a list that the desk can arrange by hand.
@@ -16,12 +16,24 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
  * The motion is a FLIP: the items that change place glide there instead of
  * teleporting. It is the only motion on the page and it happens only
  * because the operator asked for it.
+ *
+ * Two details make the press-and-hold feel solid:
+ *
+ *   - the drag is followed on the WINDOW, not on the grip. The pointer is
+ *     free to leave the grip — and often does, because the grip is a
+ *     small target — without the drag dying halfway.
+ *   - the list the drag reads is the list as it is NOW. A drag that has
+ *     already swapped two items keeps swapping against the new order
+ *     instead of the one it started with.
  */
 
 const DRAG_THRESHOLD = 4;
 
 export default function useOrderDrag({ ids, onReorder, disabled = false, animate = true, nameOf = (id) => id }) {
+  // `dragId` is the item under the pointer (pressed, maybe not moving yet);
+  // `isMoving` says whether the drag has actually started.
   const [dragId, setDragId] = useState(null);
+  const [isMoving, setIsMoving] = useState(false);
   const [liveMessage, setLiveMessage] = useState('');
 
   const nodes = useRef(new Map());
@@ -29,6 +41,14 @@ export default function useOrderDrag({ ids, onReorder, disabled = false, animate
   const dragRef = useRef(null);
   const flipRef = useRef(null);
   const [flipTick, setFlipTick] = useState(0);
+
+  // The values a drag needs, copied after every render. A drag that is
+  // already running reads them through this ref, so it always works with
+  // the newest list and the newest callback.
+  const live = useRef({ ids, onReorder, nameOf, animate });
+  useLayoutEffect(() => {
+    live.current = { ids, onReorder, nameOf, animate };
+  });
 
   /** A stable ref callback per id, so React never detaches the node. */
   const register = useCallback((id) => {
@@ -68,11 +88,11 @@ export default function useOrderDrag({ ids, onReorder, disabled = false, animate
   }, []);
 
   const applyMove = useCallback((from, to) => {
-    if (from === to || from < 0 || to < 0) return;
-    flipRef.current = animate ? captureRects() : null;
-    onReorder(from, to);
-    if (animate) setFlipTick((t) => t + 1);
-  }, [animate, captureRects, onReorder]);
+    const { animate: doAnimate, onReorder: reorder } = live.current;
+    flipRef.current = doAnimate ? captureRects() : null;
+    reorder(from, to);
+    if (doAnimate) setFlipTick((t) => t + 1);
+  }, [captureRects]);
 
   // FLIP: the items that moved are put back where they were and released
   // towards their new place.
@@ -95,19 +115,55 @@ export default function useOrderDrag({ ids, onReorder, disabled = false, animate
       node.style.setProperty('--flip-x', `${dx}px`);
       node.style.setProperty('--flip-y', `${dy}px`);
       node.getBoundingClientRect();
-      requestAnimationFrame(() => {
-        node.style.transition = '';
-        node.style.setProperty('--flip-x', '0px');
-        node.style.setProperty('--flip-y', '0px');
-      });
+      node.style.transition = '';
+      node.style.setProperty('--flip-x', '0px');
+      node.style.setProperty('--flip-y', '0px');
     });
   }, [flipTick]);
 
-  const endDrag = useCallback(() => {
-    dragRef.current = null;
-    setDragId(null);
-    document.body.style.userSelect = '';
-  }, []);
+  // The pointer is followed on the window, so the drag survives the
+  // pointer leaving the (very small) grip it started on.
+  useEffect(() => {
+    const onMove = (event) => {
+      const drag = dragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (!drag.moved) {
+        const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+        if (distance < DRAG_THRESHOLD) return;
+        drag.moved = true;
+        setIsMoving(true);
+      }
+      // The move happens right here, not in a later frame: the browser
+      // already hands over one pointermove per frame, and a drag that
+      // waits for a frame it may never get feels broken.
+      const over = nearestId(event.clientX, event.clientY, drag.id);
+      if (!over) return;
+      const list = live.current.ids;
+      const from = list.indexOf(drag.id);
+      const to = list.indexOf(over);
+      if (from === -1 || to === -1 || from === to) return;
+      applyMove(from, to);
+    };
+
+    const onUp = () => {
+      if (!dragRef.current) return;
+      document.body.style.userSelect = '';
+      dragRef.current = null;
+      setDragId(null);
+      setIsMoving(false);
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+  }, [applyMove, nearestId]);
 
   const handlePointerDown = useCallback((id) => (event) => {
     if (disabled) return;
@@ -116,7 +172,7 @@ export default function useOrderDrag({ ids, onReorder, disabled = false, animate
     if (!node) return;
     event.preventDefault();
     event.stopPropagation();
-    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
+    try { event.currentTarget.focus({ preventScroll: true }); } catch { /* not focusable */ }
     dragRef.current = {
       id,
       pointerId: event.pointerId,
@@ -124,60 +180,33 @@ export default function useOrderDrag({ ids, onReorder, disabled = false, animate
       startY: event.clientY,
       moved: false,
     };
+    document.body.style.userSelect = 'none';
+    setDragId(id);
   }, [disabled]);
-
-  const handlePointerMove = useCallback((id) => (event) => {
-    const drag = dragRef.current;
-    if (!drag || drag.id !== id || drag.pointerId !== event.pointerId) return;
-
-    if (!drag.moved) {
-      const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
-      if (distance < DRAG_THRESHOLD) return;
-      drag.moved = true;
-      document.body.style.userSelect = 'none';
-      setDragId(id);
-    }
-
-    const over = nearestId(event.clientX, event.clientY, id);
-    if (!over) return;
-    const from = ids.indexOf(id);
-    const to = ids.indexOf(over);
-    if (from === -1 || to === -1 || from === to) return;
-    applyMove(from, to);
-  }, [applyMove, ids, nearestId]);
-
-  const handlePointerUp = useCallback((id) => (event) => {
-    const drag = dragRef.current;
-    if (!drag || drag.id !== id) return;
-    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* already gone */ }
-    endDrag();
-  }, [endDrag]);
 
   const handleKeyDown = useCallback((id) => (event) => {
     if (disabled) return;
-    const from = ids.indexOf(id);
+    const list = live.current.ids;
+    const from = list.indexOf(id);
     if (from === -1) return;
 
     let to = null;
     if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') to = from - 1;
     else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') to = from + 1;
     else if (event.key === 'Home') to = 0;
-    else if (event.key === 'End') to = ids.length - 1;
+    else if (event.key === 'End') to = list.length - 1;
     if (to === null) return;
     event.preventDefault();
-    if (to < 0 || to >= ids.length) return;
+    if (to < 0 || to >= list.length) return;
 
     applyMove(from, to);
-    setLiveMessage(`تم نقل ${nameOf(id)} إلى الموضع ${to + 1} من ${ids.length}`);
-  }, [applyMove, disabled, ids, nameOf]);
+    setLiveMessage(`تم نقل ${live.current.nameOf(id)} إلى الموضع ${to + 1} من ${list.length}`);
+  }, [applyMove, disabled]);
 
   const gripProps = useCallback((id) => ({
     onPointerDown: handlePointerDown(id),
-    onPointerMove: handlePointerMove(id),
-    onPointerUp: handlePointerUp(id),
-    onPointerCancel: handlePointerUp(id),
     onKeyDown: handleKeyDown(id),
-  }), [handleKeyDown, handlePointerDown, handlePointerMove, handlePointerUp]);
+  }), [handleKeyDown, handlePointerDown]);
 
-  return { dragId, liveMessage, register, gripProps };
+  return { dragId, isMoving, liveMessage, register, gripProps };
 }
