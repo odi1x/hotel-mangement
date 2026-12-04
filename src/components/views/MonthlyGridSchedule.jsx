@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, ChevronDown } from 'lucide-react';
 import { UNIT_PALETTE } from '../../lib/unitPalette';
+import { stayTone } from '../../lib/stayTone';
 import { formatSAR } from '../../lib/paymentUtils';
 import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '../../lib/halfDay';
 import useOrderDrag from '../../lib/useOrderDrag';
@@ -515,7 +516,6 @@ function UnitMonthCard({
 }) {
   const pal = UNIT_PALETTE[(unitIndex?.[apt.id] ?? 0) % UNIT_PALETTE.length];
   const unitColor = darkMode ? pal.dtx : pal.tx;
-  const unitFill = darkMode ? pal.dbg : pal.bg;
   const basePrice = Number(apt.basePrice) || 0;
 
   const cellBg = (isToday, isWeekend) => {
@@ -726,14 +726,10 @@ function UnitMonthCard({
           const isCurrent = !isPending && seg.startDay <= todayDay && seg.endDay >= todayDay;
           const isPast = !isPending && seg.endDay < todayDay;
 
-          let fill = unitFill;
-          let brd = unitColor;
-          let txt = darkMode ? '#e7e5e4' : '#1c1917';
-          if (isCurrent) {
-            fill = darkMode ? 'rgb(var(--accent-rgb) / 0.24)' : 'rgb(var(--accent-rgb) / 0.12)';
-            brd = 'rgb(var(--accent-rgb))';
-            txt = darkMode ? '#ffffff' : 'var(--accent-strong)';
-          }
+          // The state of the stay, not the colour of its room: black for
+          // the ones still to come, grey for the ones that are over, and
+          // the accent for the room somebody is in right now.
+          const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
 
           const nights = Math.max(1, seg.endDay - seg.startDay);
           const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
@@ -755,11 +751,11 @@ function UnitMonthCard({
                 height: 'var(--mg-pill-h)',
                 alignSelf: 'end',
                 marginBottom: `calc(3px + (var(--mg-pill-h) + 3px) * ${Math.max(0, lanes - 1 - seg.lane)})`,
-                backgroundColor: isPending ? 'transparent' : fill,
-                color: isPending ? undefined : txt,
+                backgroundColor: isPending ? 'transparent' : tone.bg,
+                color: isPending ? undefined : tone.tx,
                 border: isPending
                   ? `1px dashed ${darkMode ? '#4a463f' : '#d6d3d1'}`
-                  : `1px solid ${brd}`,
+                  : `1px solid ${tone.bd}`,
                 // The rounded cap is the whole sign of noon: the stay
                 // begins in the middle of its first day (the afternoon
                 // half — the left one, because the calendar runs right to
@@ -773,7 +769,6 @@ function UnitMonthCard({
                 borderEndEndRadius: seg.ends ? '999px' : 0,
                 paddingInlineStart: seg.starts ? '12px' : undefined,
                 paddingInlineEnd: seg.ends ? '8px' : undefined,
-                opacity: isPast ? 0.55 : 1,
               }}
               title={tip}
               aria-label={tip.replace(/\n/g, ' — ')}
@@ -781,7 +776,7 @@ function UnitMonthCard({
               className={`stay-pill z-[1] flex items-center gap-1 px-1.5 overflow-hidden text-right transition-[filter] hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
             >
               {isCurrent && (
-                <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-white/90 shrink-0" />
               )}
               <span className="stay-pill-label flex items-center gap-1 min-w-0">
                 <span className="text-[10px] md:text-[11px] font-semibold truncate leading-none">{b.residentName}</span>

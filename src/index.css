@@ -609,18 +609,37 @@
 
   /* ---- The item being carried ----------------------------------------------
       It lifts while it is held; the items around it glide into the place
-      it left (the FLIP transform is written by useOrderDrag). */
+      it left. The offset is written by useOrderDrag as an inline
+      `translate` — and a translate, not a transform, so it can live
+      beside the `scale` of the lift without one cancelling the other. */
   .ord-item {
-    transform: translate3d(var(--flip-x, 0px), var(--flip-y, 0px), 0);
-    transition: transform 220ms var(--ease-out);
+    transition-property: translate, scale;
+    transition-duration: 220ms, 180ms;
+    transition-timing-function: var(--ease-out);
   }
   .ord-item[data-dragging='true'] {
     z-index: 6;
-    transform: translate3d(var(--flip-x, 0px), var(--flip-y, 0px), 0) scale(1.02);
+    scale: 1.02;
     box-shadow: 0 14px 30px -14px rgba(0, 0, 0, 0.38);
   }
   @media (prefers-reduced-motion: reduce) {
     .ord-item {
+      transition: none;
+    }
+  }
+
+  /* ---- The rest of the row -------------------------------------------------
+      The cells of a row and the stays sitting on them travel with the name
+      plate, so a row never comes apart while it moves. The properties are
+      listed one by one: `transition: all` would drag every layout property
+      into the animation. */
+  .ord-part {
+    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, filter, translate;
+    transition-duration: 150ms, 150ms, 150ms, 150ms, 150ms, 150ms, 150ms, 220ms;
+    transition-timing-function: var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ord-part {
       transition: none;
     }
   }

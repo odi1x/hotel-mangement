@@ -10,6 +10,7 @@ import { buildWhatsAppUrl } from '../../lib/documentShare';
 import { UNIT_PALETTE } from '../../lib/unitPalette';
 import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '../../lib/halfDay';
 import { applyOrder, loadOrder, saveOrder, orderScope, locationKey, moveWithin, NO_LOCATION } from '../../lib/availabilityOrder';
+import { stayTone } from '../../lib/stayTone';
 import useOrderDrag from '../../lib/useOrderDrag';
 import PaymentStatusBadge from '../ui/PaymentStatusBadge';
 import PaymentLedgerModal from '../ui/PaymentLedgerModal';
@@ -177,6 +178,7 @@ export default function AvailabilityView({ openBookingForm }) {
      grid's rail as well. */
   const [order, setOrder] = useState(null);
   const orderScopeRef = useRef(null);
+  const orderRef = useRef(null);
 
   useEffect(() => {
     const scope = orderScope(user);
@@ -185,10 +187,28 @@ export default function AvailabilityView({ openBookingForm }) {
     setOrder(loadOrder(scope));
   }, [user]);
 
+  useEffect(() => { orderRef.current = order; }, [order]);
+
+  // The order is written once the desk stops moving things. A drag can
+  // change it a dozen times a second, and writing to storage that often
+  // is what makes the page stutter under the pointer.
   useEffect(() => {
     if (!order) return;
-    saveOrder(orderScopeRef.current || 'default', order);
+    const timer = setTimeout(() => saveOrder(orderScopeRef.current || 'default', order), 250);
+    return () => clearTimeout(timer);
   }, [order]);
+
+  // ... and once for certain when the page goes away.
+  useEffect(() => {
+    const flush = () => {
+      if (orderRef.current) saveOrder(orderScopeRef.current || 'default', orderRef.current);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
 
   const activeOrder = order || EMPTY_ORDER;
 
@@ -635,7 +655,6 @@ export default function AvailabilityView({ openBookingForm }) {
                 const unitRowH = Math.max(rowH, blockH + 14);
                 const pal = UNIT_PALETTE[(unitIndex[apt.id] ?? 0) % UNIT_PALETTE.length];
                 const unitColor = darkMode ? pal.dtx : pal.tx;
-                const unitFill = darkMode ? pal.dbg : pal.bg;
                 const dragging = unitDrag.isMoving && unitDrag.dragId === apt.id;
 
                 return (
@@ -643,6 +662,7 @@ export default function AvailabilityView({ openBookingForm }) {
                     {/* the unit's name plate */}
                     <div
                       ref={unitDrag.register(apt.id)}
+                      data-ord-part={apt.id}
                       data-dragging={dragging ? 'true' : 'false'}
                       className="ord-row ord-item sticky right-0 z-20 border-b border-l border-hairline-soft dark:border-hairline-dark flex items-center gap-2 px-2"
                       style={{ gridColumn: 1, gridRow, height: unitRowH, ...frozenShadow, backgroundColor: ri % 2 === 1 ? (darkMode ? '#161514' : '#fcfcfb') : (darkMode ? '#101010' : '#ffffff') }}
@@ -666,9 +686,10 @@ export default function AvailabilityView({ openBookingForm }) {
                       return (
                         <div
                           key={`c${apt.id}-${i}`}
+                          data-ord-part={apt.id}
                           onMouseDown={canBook ? (ev) => { ev.preventDefault(); startDrag(apt, i); } : undefined}
                           onMouseEnter={canBook ? () => extendDrag(apt, i) : undefined}
-                          className={`border-b border-l border-hairline-soft dark:border-hairline-dark transition-colors ${canBook ? 'cursor-pointer hover:bg-surface-soft dark:hover:bg-surface-dark-elevated/60' : ''}`}
+                          className={`ord-part border-b border-l border-hairline-soft dark:border-hairline-dark ${canBook ? 'cursor-pointer hover:bg-surface-soft dark:hover:bg-surface-dark-elevated/60' : ''}`}
                           style={{
                             gridColumn: `${2 + 2 * i} / span 2`,
                             gridRow,
@@ -686,7 +707,8 @@ export default function AvailabilityView({ openBookingForm }) {
                         day and ends in the middle of the departure day. */}
                     {dragSel && dragSel.aptId === apt.id && (
                       <div
-                        className="stay-preview"
+                        className="stay-preview ord-part"
+                        data-ord-part={apt.id}
                         style={{
                           gridColumn: `${3 + 2 * dragSel.lo} / span ${Math.max(1, 2 * (dragSel.hi - dragSel.lo))}`,
                           gridRow,
@@ -705,12 +727,11 @@ export default function AvailabilityView({ openBookingForm }) {
                       const isCurrent = !isPending && it.startDay <= todayN && it.endDay >= todayN;
                       const isPast = !isPending && it.endDay < todayN;
 
-                      // A stay wears the unit's own colour — a soft tint
-                      // with a firmer edge — so the eye can tell the rooms
-                      // apart at a glance. The stay that is happening NOW
-                      // is the one that wears the accent instead.
-                      let fill = unitFill, brd = unitColor, txt = darkMode ? '#e7e5e4' : '#1c1917';
-                      if (isCurrent) { fill = darkMode ? 'rgb(var(--accent-rgb) / 0.24)' : 'rgb(var(--accent-rgb) / 0.12)'; brd = 'rgb(var(--accent-rgb))'; txt = darkMode ? '#ffffff' : 'var(--accent-strong)'; }
+                      // A stay wears the state of its stay, not the colour
+                      // of its room: black for the ones still to come,
+                      // grey for the ones that are over, and the accent
+                      // for the room somebody is in right now.
+                      const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
 
                       const style = {
                         gridColumn: `${2 + it.from} / span ${it.to - it.from + 1}`,
@@ -731,10 +752,9 @@ export default function AvailabilityView({ openBookingForm }) {
                         borderEndEndRadius: it.leaves ? '999px' : 0,
                         paddingInlineStart: it.enters ? '14px' : undefined,
                         paddingInlineEnd: it.leaves ? '10px' : undefined,
-                        opacity: isPast ? 0.5 : 1,
                         ...(isPending
                           ? {}
-                          : { backgroundColor: fill, color: txt, border: `1px solid ${brd}` }),
+                          : { backgroundColor: tone.bg, color: tone.tx, border: `1px solid ${tone.bd}` }),
                       };
                       const nights = Math.max(1, it.endDay - it.startDay);
                       const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
@@ -742,13 +762,14 @@ export default function AvailabilityView({ openBookingForm }) {
                       return (
                         <div
                           key={b.id}
+                          data-ord-part={apt.id}
                           onClick={(ev) => { ev.stopPropagation(); openDetails(b); }}
                           onMouseDown={(ev) => ev.stopPropagation()}
                           title={tip}
-                          className={`stay-pill flex items-center gap-1 pr-2.5 pl-2 text-[12px] font-semibold cursor-pointer transition-all hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
+                          className={`stay-pill ord-part flex items-center gap-1 pr-2.5 pl-2 text-[12px] font-semibold cursor-pointer hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
                           style={style}
                         >
-                          {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="مقيم حالياً"></span>}
+                          {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-white/90 shrink-0" title="مقيم حالياً"></span>}
                           <span className="stay-pill-label flex items-center gap-1 min-w-0">
                             <span className="truncate">{b.residentName}</span>
                             {isPending && <span className="text-2xs opacity-70 shrink-0">(معلّق)</span>}
