@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, ChevronDown } from 'lucide-react';
-import { UNIT_PALETTE } from '../../lib/unitPalette';
 import { stayTone } from '../../lib/stayTone';
 import { formatSAR } from '../../lib/paymentUtils';
 import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '../../lib/halfDay';
@@ -143,7 +142,6 @@ export default function MonthlyGridSchedule({
   groups,
   bookings,
   month,
-  unitIndex,
   darkMode,
   canSeePrices,
   canBook,
@@ -365,8 +363,6 @@ export default function MonthlyGridSchedule({
                       group={group}
                       panelId={panelId}
                       openId={openId}
-                      darkMode={darkMode}
-                      unitIndex={unitIndex}
                       canReorder={canReorder}
                       onSelect={(id) => setOpenUnits((prev) => ({ ...prev, [group.key]: id }))}
                       onReorder={(from, to) => onReorderUnits(group.key, from, to)}
@@ -380,7 +376,6 @@ export default function MonthlyGridSchedule({
                           weekCount={weekCount}
                           layout={byUnit.get(openApt.id)}
                           drag={drag}
-                          unitIndex={unitIndex}
                           darkMode={darkMode}
                           canSeePrices={canSeePrices}
                           canBook={canBook}
@@ -411,7 +406,7 @@ export default function MonthlyGridSchedule({
 
 /* ---------------- the rail of one building's units ---------------- */
 
-function UnitRail({ group, panelId, openId, darkMode, unitIndex, canReorder, onSelect, onReorder }) {
+function UnitRail({ group, panelId, openId, canReorder, onSelect, onReorder }) {
   const ids = useMemo(() => group.units.map((u) => u.id), [group.units]);
 
   const drag = useOrderDrag({
@@ -428,7 +423,6 @@ function UnitRail({ group, panelId, openId, darkMode, unitIndex, canReorder, onS
       aria-label={`وحدات ${group.name}`}
     >
       {group.units.map((apt) => {
-        const pal = UNIT_PALETTE[(unitIndex?.[apt.id] ?? 0) % UNIT_PALETTE.length];
         return (
           <div
             key={apt.id}
@@ -438,8 +432,6 @@ function UnitRail({ group, panelId, openId, darkMode, unitIndex, canReorder, onS
           >
             <UnitPlate
               apt={apt}
-              pal={pal}
-              darkMode={darkMode}
               active={apt.id === openId}
               panelId={panelId}
               onSelect={() => onSelect(apt.id)}
@@ -461,10 +453,8 @@ function UnitRail({ group, panelId, openId, darkMode, unitIndex, canReorder, onS
 
 /* ---------------- one unit in the rail ---------------- */
 
-function UnitPlate({ apt, pal, darkMode, active, panelId, onSelect }) {
+function UnitPlate({ apt, active, panelId, onSelect }) {
   const photo = apt.coverPhoto || (apt.images && apt.images[0]) || null;
-  const bg = darkMode ? pal.dbg : pal.bg;
-  const fg = darkMode ? pal.dtx : pal.tx;
 
   return (
     <button
@@ -484,8 +474,7 @@ function UnitPlate({ apt, pal, darkMode, active, panelId, onSelect }) {
         <img src={photo} alt="" loading="lazy" className="w-full h-full object-cover" />
       ) : (
         <span
-          className="w-full h-full flex items-center justify-center text-xs font-bold tabular-nums"
-          style={{ backgroundColor: bg, color: fg }}
+          className="w-full h-full flex items-center justify-center text-xs font-bold tabular-nums bg-surface-soft dark:bg-surface-dark-elevated text-body dark:text-body-dark"
         >
           {plateFallback(apt.name)}
         </span>
@@ -504,7 +493,6 @@ function UnitMonthCard({
   weekCount,
   layout,
   drag,
-  unitIndex,
   darkMode,
   canSeePrices,
   canBook,
@@ -514,8 +502,6 @@ function UnitMonthCard({
   onCellClick,
   onOpenBookingDetails,
 }) {
-  const pal = UNIT_PALETTE[(unitIndex?.[apt.id] ?? 0) % UNIT_PALETTE.length];
-  const unitColor = darkMode ? pal.dtx : pal.tx;
   const basePrice = Number(apt.basePrice) || 0;
 
   const cellBg = (isToday, isWeekend) => {
@@ -564,7 +550,6 @@ function UnitMonthCard({
     <article className="rounded-lg border border-hairline dark:border-hairline-dark bg-canvas dark:bg-surface-dark overflow-hidden">
       {/* Unit header */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-hairline-soft dark:border-hairline-dark-soft">
-        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: unitColor }} aria-hidden="true" />
         <span className="text-sm font-semibold text-ink dark:text-white truncate">{apt.name}</span>
         {apt.type && (
           <span className="text-2xs text-muted-soft dark:text-body-dark truncate shrink-0">{apt.type}</span>

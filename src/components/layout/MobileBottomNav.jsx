@@ -1,4 +1,4 @@
-import { Sun, ClipboardList, Users, Menu as MenuIcon, Plus } from 'lucide-react';
+import { Sun, Calendar, ClipboardList, Menu as MenuIcon, Plus } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { computeBookingTotals } from '../../lib/paymentUtils';
@@ -9,7 +9,7 @@ import { computeBookingTotals } from '../../lib/paymentUtils';
  * Pattern from the reference: a rounded-pill nav with 3-5 items plus the
  * primary action broken out as a separate floating button. 44px+ tap targets.
  *
- * We chose 4 items (Availability / Requests / Residents / More) because 9
+ * We chose 4 items (Today / Availability / Requests / More) because 9
  * sidebar tabs don't fit in a bar. Everything else lives inside "More" which
  * opens a full-page menu — the Notion pattern the video explicitly describes.
  *
@@ -50,10 +50,10 @@ export default function MobileBottomNav({
   const moreBadge = duesCount + urgentMaintenanceCount;
 
   // The three primary content tabs share the bottom bar; "more" is the 4th.
-  // Any other view (analytics, settings, apartments, cleaning, expenses,
-  // maintenance, pricing, etc.) reached via the More menu should keep
-  // "More" highlighted so the user knows where they are.
-  const primaryContentTabs = ['today', 'requests', 'residents'];
+  // Any other view (analytics, settings, apartments, residents, cleaning,
+  // expenses, maintenance, pricing, etc.) reached via the More menu should
+  // keep "More" highlighted so the user knows where they are.
+  const primaryContentTabs = ['today', 'availability', 'requests'];
   const moreIsActive = view === 'more' || !primaryContentTabs.includes(view);
 
   // Per-view FAB config — mirrors the desktop header's primary-action button
@@ -92,6 +92,12 @@ export default function MobileBottomNav({
           isActive={view === 'today'}
           onClick={() => setView('today')}
         />
+        <TabItem
+          icon={Calendar}
+          label="التوفر"
+          isActive={view === 'availability'}
+          onClick={() => setView('availability')}
+        />
         {(isAdmin || canSeeRequests) && (
           <TabItem
             icon={ClipboardList}
@@ -101,12 +107,6 @@ export default function MobileBottomNav({
             badge={pendingCount}
           />
         )}
-        <TabItem
-          icon={Users}
-          label="النزلاء"
-          isActive={view === 'residents'}
-          onClick={() => setView('residents')}
-        />
         <TabItem
           icon={MenuIcon}
           label="المزيد"

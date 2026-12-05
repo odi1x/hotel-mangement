@@ -7,7 +7,6 @@ import { useTheme } from '../../context/ThemeContext';
 import { sanitizePhone } from '../../lib/phoneUtils';
 import { computeBookingTotals, formatSAR } from '../../lib/paymentUtils';
 import { buildWhatsAppUrl } from '../../lib/documentShare';
-import { UNIT_PALETTE } from '../../lib/unitPalette';
 import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '../../lib/halfDay';
 import { applyOrder, loadOrder, saveOrder, orderScope, locationKey, moveWithin, NO_LOCATION } from '../../lib/availabilityOrder';
 import { stayTone } from '../../lib/stayTone';
@@ -40,13 +39,6 @@ export default function AvailabilityView({ openBookingForm }) {
   const dragRef = useRef(null);
   const pad2 = (n) => String(n).padStart(2, '0');
   const fmtDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-
-  // Stable apartment → palette-slot mapping (by position in the list)
-  const unitIndex = useMemo(() => {
-    const m = {};
-    apartments.forEach((a, i) => { m[a.id] = i % UNIT_PALETTE.length; });
-    return m;
-  }, [apartments]);
 
   // Modals state
   const [selectedDayBookings, setSelectedDayBookings] = useState(null); // { date, bookings }
@@ -512,12 +504,10 @@ export default function AvailabilityView({ openBookingForm }) {
                   </div>
                   <div className="max-h-44 overflow-y-auto space-y-0.5 pl-0.5">
                     {apartments.map(a => {
-                      const pal = UNIT_PALETTE[(unitIndex[a.id] ?? 0) % UNIT_PALETTE.length];
                       const checked = unitFilter.length === 0 || unitFilter.includes(a.id);
                       return (
                         <label key={a.id} className="flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-surface-soft dark:hover:bg-surface-dark-elevated cursor-pointer">
                           <input type="checkbox" checked={checked} onChange={(e) => toggleUnit(a.id, e.target.checked)} className="w-4 h-4 accent-black rounded" />
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: darkMode ? pal.dtx : pal.tx }}></span>
                           <span className="text-sm text-ink dark:text-white truncate">{a.name}</span>
                         </label>
                       );
@@ -586,7 +576,6 @@ export default function AvailabilityView({ openBookingForm }) {
             groups={visibleGroups}
             bookings={bookings}
             month={currentDate}
-            unitIndex={unitIndex}
             darkMode={darkMode}
             canSeePrices={canSeePrices}
             canBook={canBook}
@@ -653,8 +642,6 @@ export default function AvailabilityView({ openBookingForm }) {
                 const barGap = 2;
                 const blockH = laneCount * barH + (laneCount - 1) * barGap;
                 const unitRowH = Math.max(rowH, blockH + 14);
-                const pal = UNIT_PALETTE[(unitIndex[apt.id] ?? 0) % UNIT_PALETTE.length];
-                const unitColor = darkMode ? pal.dtx : pal.tx;
                 const dragging = unitDrag.isMoving && unitDrag.dragId === apt.id;
 
                 return (
@@ -667,7 +654,6 @@ export default function AvailabilityView({ openBookingForm }) {
                       className="ord-row ord-item sticky right-0 z-20 border-b border-l border-hairline-soft dark:border-hairline-dark flex items-center gap-2 px-2"
                       style={{ gridColumn: 1, gridRow, height: unitRowH, ...frozenShadow, backgroundColor: ri % 2 === 1 ? (darkMode ? '#161514' : '#fcfcfb') : (darkMode ? '#101010' : '#ffffff') }}
                     >
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: unitColor }}></span>
                       <span className="text-sm font-semibold text-ink dark:text-white truncate">{apt.name}</span>
                       {canEdit && (
                         <OrderGrip
@@ -814,7 +800,6 @@ export default function AvailabilityView({ openBookingForm }) {
                       >
                         <div className="flex justify-between items-start mb-2">
                           <span className="font-semibold text-ink dark:text-white flex items-center gap-2">
-                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: UNIT_PALETTE[(unitIndex[booking.apartmentId] ?? 0) % UNIT_PALETTE.length].tx }}></span>
                             {apt?.name || 'وحدة غير معروفة'}
                           </span>
                           {booking.status === 'pending' ? (
