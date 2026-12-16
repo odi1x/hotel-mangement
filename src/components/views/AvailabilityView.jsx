@@ -1,150 +1,44 @@
-import {  useState, useMemo , useRef, useLayoutEffect, useEffect, Fragment } from 'react';
+import {  useState, useMemo , useRef, useEffect, useCallback, Fragment } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, ChevronLeft, Calendar, Plus, Home, User, Phone, Receipt, X, MessageSquare, Filter, Check, Wallet, MessageCircle } from 'lucide-react';
+import { ChevronRight, ChevronLeft, Calendar, Plus, Home, User, Phone, Receipt, X, MessageSquare, Filter, Wallet, MessageCircle, GanttChart, LayoutGrid } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { sanitizePhone } from '../../lib/phoneUtils';
 import { computeBookingTotals, formatSAR } from '../../lib/paymentUtils';
 import { buildWhatsAppUrl } from '../../lib/documentShare';
+import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '../../lib/halfDay';
+import { applyOrder, loadOrder, saveOrder, orderScope, locationKey, moveWithin, NO_LOCATION } from '../../lib/availabilityOrder';
+import { stayTone } from '../../lib/stayTone';
+import useOrderDrag from '../../lib/useOrderDrag';
 import PaymentStatusBadge from '../ui/PaymentStatusBadge';
 import PaymentLedgerModal from '../ui/PaymentLedgerModal';
+import OrderGrip from '../ui/OrderGrip';
+import SegmentedControl from '../ui/SegmentedControl';
+import MonthlyGridSchedule from './MonthlyGridSchedule';
 
-// Curated soft per-unit palette — muted pastels, calm not neon.
-// Green is deliberately excluded so it never collides with the emerald
-// accent (which stays reserved for "today" + money). Each unit maps
-// deterministically by its index in the apartments list.
-const UNIT_PALETTE = [
-  { bg:'#eff6ff', tx:'#1e40af', bd:'#dbeafe', dbg:'rgba(59,130,246,0.16)',  dtx:'#93c5fd', dbd:'rgba(59,130,246,0.32)' },
-  { bg:'#f5f3ff', tx:'#5b21b6', bd:'#ede9fe', dbg:'rgba(139,92,246,0.16)',  dtx:'#c4b5fd', dbd:'rgba(139,92,246,0.32)' },
-  { bg:'#fff7ed', tx:'#9a3412', bd:'#ffedd5', dbg:'rgba(249,115,22,0.16)',  dtx:'#fdba74', dbd:'rgba(249,115,22,0.32)' },
-  { bg:'#fff1f2', tx:'#9f1239', bd:'#ffe4e6', dbg:'rgba(244,63,94,0.16)',   dtx:'#fda4af', dbd:'rgba(244,63,94,0.32)' },
-  { bg:'#ecfeff', tx:'#155e75', bd:'#cffafe', dbg:'rgba(6,182,212,0.16)',   dtx:'#67e8f9', dbd:'rgba(6,182,212,0.32)' },
-  { bg:'#eef2ff', tx:'#3730a3', bd:'#e0e7ff', dbg:'rgba(99,102,241,0.16)',  dtx:'#a5b4fc', dbd:'rgba(99,102,241,0.32)' },
-  { bg:'#fdf4ff', tx:'#86198f', bd:'#fae8ff', dbg:'rgba(217,70,239,0.16)',  dtx:'#f0abfc', dbd:'rgba(217,70,239,0.32)' },
-  { bg:'#fffbeb', tx:'#92400e', bd:'#fef3c7', dbg:'rgba(245,158,11,0.16)',  dtx:'#fcd34d', dbd:'rgba(245,158,11,0.32)' },
-];
-
-const DayCell = ({ dayObj, isToday, dateStr, dayBookings, apartments, unitIndex, darkMode, setSelectedDayBookings, setSelectedBookingDetails }) => {
-  const cellRef = useRef(null);
-  const [maxVisible, setMaxVisible] = useState(Math.min(dayBookings.length, 3));
-
-  useLayoutEffect(() => {
-    if (!cellRef.current) return;
-
-    let timeoutId = null;
-
-    const calculateVisibleItems = () => {
-      const cellHeight = cellRef.current.clientHeight;
-      if (cellHeight === 0) return;
-
-      // Real geometry: chip 22px + 3px gap = 25px stride. The day-number
-      // header + cell padding eats ~48px. When there's overflow we must
-      // reserve a line (~20px) for the "+N" counter so it never collides.
-      const STRIDE = 25;
-      const HEADER = 48;
-      const BADGE = 20;
-      const total = dayBookings.length;
-
-      const avail = cellHeight - HEADER;
-      let fit = Math.floor((avail + 3) / STRIDE);        // +3: last chip has no trailing gap
-      if (fit < total) {
-        fit = Math.floor((avail - BADGE + 3) / STRIDE);  // reserve the counter line
-      }
-      fit = Math.max(total > 0 ? 1 : 0, Math.min(fit, total));
-      setMaxVisible(fit);
-    };
-
-    const debouncedCalculate = () => {
-      if (timeoutId) clearTimeout(timeoutId);
-      timeoutId = setTimeout(calculateVisibleItems, 50);
-    };
-
-    const observer = new ResizeObserver(debouncedCalculate);
-    observer.observe(cellRef.current);
-    calculateVisibleItems();
-
-    return () => {
-      observer.disconnect();
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, [dayBookings.length]);
-
-  const visibleBookings = dayBookings.slice(0, maxVisible);
-  const hiddenCount = dayBookings.length - maxVisible;
-
-  return (
-    <div
-      ref={cellRef}
-      className={`flex flex-col min-h-0 h-full p-2.5 border-b border-l border-[1px] border-hairline-soft dark:border-hairline-dark last:border-l-0 relative group transition-colors overflow-hidden
-        ${!dayObj.isCurrentMonth ? 'bg-surface-soft/60 dark:bg-surface-dark-elevated/40' : 'bg-canvas dark:bg-surface-dark hover:bg-surface-soft dark:hover:bg-surface-dark-elevated/60'}
-      `}
-      onClick={() => setSelectedDayBookings({ date: dayObj.date, bookings: dayBookings })}
-    >
-      <div className="flex justify-between items-start mb-1 shrink-0">
-        <span className={`text-sm font-semibold w-6 h-6 flex items-center justify-center rounded-full
-          ${isToday ? 'bg-accent text-white' :
-            !dayObj.isCurrentMonth ? 'text-muted-soft dark:text-[#555]' : 'text-body dark:text-body-dark'
-          }
-        `}>{dayObj.date.getDate()}</span>
-        {isToday && <span className="text-2xs font-semibold text-accent">اليوم</span>}
-      </div>
-
-      <div className="flex-1 min-h-0 w-full flex flex-col gap-[3px] overflow-hidden">
-        {visibleBookings.map(booking => {
-          const apt = apartments.find(a => a.id === booking.apartmentId);
-          if (!apt) return null;
-          const isPending = booking.status === 'pending';
-          const pal = UNIT_PALETTE[(unitIndex[booking.apartmentId] ?? 0) % UNIT_PALETTE.length];
-          const style = isPending
-            ? undefined
-            : (darkMode
-                ? { backgroundColor: pal.dbg, color: pal.dtx, borderColor: pal.dbd }
-                : { backgroundColor: pal.bg, color: pal.tx, borderColor: pal.bd });
-          return (
-            <div key={booking.id} title={`${apt.name} - ${booking.residentName}`}
-              style={style}
-              className={`text-xs px-2 rounded-md flex items-center h-[22px] font-semibold truncate cursor-pointer transition-opacity hover:opacity-80 shrink-0 w-full border
-                ${isPending
-                  ? 'bg-surface-soft text-muted border-dashed border-hairline dark:bg-surface-dark-elevated dark:text-body-dark dark:border-[#3a3a3a]'
-                  : 'border-solid'}`}
-              onClick={(e) => { e.stopPropagation(); setSelectedBookingDetails(booking); }}
-            ><span className="opacity-70 ml-1 truncate">{apt.name}:</span><span className="truncate">{booking.residentName}</span></div>
-          );
-        })}
-        {hiddenCount > 0 && (
-          <div className="shrink-0 mt-auto text-2xs font-semibold text-muted dark:text-body-dark px-1.5 py-0.5">
-            +{hiddenCount} أخرى
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
+const EMPTY_ORDER = { locations: [], units: {} };
 
 export default function AvailabilityView({ openBookingForm }) {
-  const { apartments, bookings, deleteBooking, updateBooking, loading } = useData();
+  const { apartments, bookings, updateBooking, loading } = useData();
   const { user } = useAuth();
   const canSeePrices = user?.role === 'admin' || user?.permissions?.canViewPrices !== false;
   const { darkMode } = useTheme();
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [selectedApartmentFilter, setSelectedApartmentFilter] = useState("all");
   const [viewMode, setViewMode] = useState('month');
+  // Which LAYOUT the page renders: the timeline strip ('timeline', the
+  // default and unchanged) or the per-unit month grid ('monthly').
+  const [layout, setLayout] = useState('timeline');
   const [filterOpen, setFilterOpen] = useState(false);
   const [pickerMonth, setPickerMonth] = useState(new Date());
   const [unitFilter, setUnitFilter] = useState([]); // [] = all units
-  const [dragSel, setDragSel] = useState(null);      // { aptId, startIdx, curIdx }
+  // The stay being drawn by a drag: { aptId, anchor, lo, hi } — day
+  // indices in the visible range, clipped to the nights still free.
+  const [dragSel, setDragSel] = useState(null);
   const filterRef = useRef(null);
   const dragRef = useRef(null);
   const pad2 = (n) => String(n).padStart(2, '0');
   const fmtDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-
-  // Stable apartment → palette-slot mapping (by position in the list)
-  const unitIndex = useMemo(() => {
-    const m = {};
-    apartments.forEach((a, i) => { m[a.id] = i % UNIT_PALETTE.length; });
-    return m;
-  }, [apartments]);
 
   // Modals state
   const [selectedDayBookings, setSelectedDayBookings] = useState(null); // { date, bookings }
@@ -155,57 +49,6 @@ export default function AvailabilityView({ openBookingForm }) {
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
-
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const firstDayOfMonth = new Date(year, month, 1).getDay(); // 0 is Sunday, 1 is Monday
-
-  // Generate calendar grid
-  const calendarDays = useMemo(() => {
-    const days = [];
-
-    // Previous month padding
-    const prevMonthDays = new Date(year, month, 0).getDate();
-    for (let i = firstDayOfMonth - 1; i >= 0; i--) {
-      days.push({
-        date: new Date(year, month - 1, prevMonthDays - i),
-        isCurrentMonth: false
-      });
-    }
-
-    // Current month
-    for (let i = 1; i <= daysInMonth; i++) {
-      days.push({
-        date: new Date(year, month, i),
-        isCurrentMonth: true
-      });
-    }
-
-    // Next month padding
-    const remainingDays = 42 - days.length; // 6 rows * 7 days
-    for (let i = 1; i <= remainingDays; i++) {
-      days.push({
-        date: new Date(year, month + 1, i),
-        isCurrentMonth: false
-      });
-    }
-
-    return days;
-  }, [year, month, daysInMonth, firstDayOfMonth]);
-
-  const isDateBetween = (date, start, end) => {
-    const d = new Date(date).setHours(0,0,0,0);
-    const s = new Date(start).setHours(0,0,0,0);
-    const e = new Date(end).setHours(0,0,0,0);
-    return d >= s && d <= e;
-  };
-
-  const getBookingsForDate = (date) => {
-    let filteredBookings = bookings;
-    if (selectedApartmentFilter !== "all") {
-      filteredBookings = bookings.filter(b => b.apartmentId === selectedApartmentFilter);
-    }
-    return filteredBookings.filter(b => isDateBetween(date, b.startDate, b.endDate));
-  };
 
   const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
@@ -237,6 +80,14 @@ export default function AvailabilityView({ openBookingForm }) {
 
   const shiftRange = (dir) => {
     const d = new Date(currentDate);
+    if (layout === 'monthly') {
+      // Step whole calendar months. Pin to the 1st first — `setMonth` on a
+      // 31st would overflow into the next month (Jan 31 → Mar 3).
+      d.setDate(1);
+      d.setMonth(d.getMonth() + dir);
+      setCurrentDate(d);
+      return;
+    }
     if (viewMode === 'week') d.setDate(d.getDate() + dir * 7);
     else if (viewMode === 'half') d.setDate(d.getDate() + dir * 15);
     else d.setDate(d.getDate() + dir * 30); // month = rolling 30-day window
@@ -257,6 +108,12 @@ export default function AvailabilityView({ openBookingForm }) {
   // Short label — mobile only. Uses 3-letter month abbreviations.
   const rangeLabelShort = `${rangeStart.getDate()} ${monthNamesShort[rangeStart.getMonth()]} – ${rangeEnd.getDate()} ${monthNamesShort[rangeEnd.getMonth()]}`;
 
+  // Monthly layout label — a calendar month reads better with its name than
+  // as a numeric range.
+  const monthYearLabel = `${monthNames[month]} ${year}`;
+
+  // The ref mirrors the drag so the mouseup listener can read the run even
+  // if the drag began and ended inside one frame.
   useEffect(() => { dragRef.current = dragSel; }, [dragSel]);
 
   useEffect(() => {
@@ -269,13 +126,12 @@ export default function AvailabilityView({ openBookingForm }) {
   useEffect(() => {
     const up = () => {
       const cur = dragRef.current;
-      if (cur) {
-        const lo = Math.min(cur.startIdx, cur.curIdx);
-        const hi = Math.max(cur.startIdx, cur.curIdx);
-        const sd = range[lo], ed = range[hi];
-        if (sd) openBookingForm({ apartmentId: cur.aptId, startDate: fmtDate(sd), ...(hi > lo ? { endDate: fmtDate(ed) } : {}) });
-      }
+      dragRef.current = null;
       setDragSel(null);
+      if (!cur) return;
+      const sd = range[cur.lo], ed = range[cur.hi];
+      if (!sd) return;
+      openBookingForm({ apartmentId: cur.aptId, startDate: fmtDate(sd), ...(cur.hi > cur.lo ? { endDate: fmtDate(ed) } : {}) });
     };
     window.addEventListener('mouseup', up);
     return () => window.removeEventListener('mouseup', up);
@@ -302,9 +158,183 @@ export default function AvailabilityView({ openBookingForm }) {
   const skeletonUnitRows = [0, 1, 2, 3, 4, 5];
 
   const canEdit = user?.role === 'admin' || user?.permissions?.canEdit;
+  const canBook = user?.role === 'admin' || user?.permissions?.canBook;
   const shortDate = (d) => new Date(d).toLocaleDateString('ar-EG', {
     day: 'numeric', month: 'short', year: 'numeric'
   });
+
+  /* ---- The hand-made order ------------------------------------------------
+     Buildings and units can be dragged into the order the desk wants. The
+     order lives in localStorage, one list per tenant, and both layouts
+     read it — so a unit moved in the timeline is moved in the monthly
+     grid's rail as well. */
+  const [order, setOrder] = useState(null);
+  const orderScopeRef = useRef(null);
+  const orderRef = useRef(null);
+
+  useEffect(() => {
+    const scope = orderScope(user);
+    if (orderScopeRef.current === scope) return;
+    orderScopeRef.current = scope;
+    setOrder(loadOrder(scope));
+  }, [user]);
+
+  useEffect(() => { orderRef.current = order; }, [order]);
+
+  // The order is written once the desk stops moving things. A drag can
+  // change it a dozen times a second, and writing to storage that often
+  // is what makes the page stutter under the pointer.
+  useEffect(() => {
+    if (!order) return;
+    const timer = setTimeout(() => saveOrder(orderScopeRef.current || 'default', order), 250);
+    return () => clearTimeout(timer);
+  }, [order]);
+
+  // ... and once for certain when the page goes away.
+  useEffect(() => {
+    const flush = () => {
+      if (orderRef.current) saveOrder(orderScopeRef.current || 'default', orderRef.current);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
+
+  const activeOrder = order || EMPTY_ORDER;
+
+  const updateOrder = useCallback((patch) => {
+    setOrder((prev) => {
+      const base = prev || EMPTY_ORDER;
+      return typeof patch === 'function' ? { ...base, ...patch(base) } : { ...base, ...patch };
+    });
+  }, []);
+
+  // Every unit in the order the desk chose. The timeline shows exactly
+  // this list — one flat table of rooms, with no building bands.
+  const orderedUnits = useMemo(
+    () => applyOrder(apartments, activeOrder.units, (a) => a.id),
+    [apartments, activeOrder]
+  );
+
+  // Buildings, each holding its own units — the monthly grid's shape. The
+  // units inside a building keep the desk's order too, so a unit moved in
+  // the timeline keeps its place in the grid.
+  const orderedGroups = useMemo(() => {
+    const map = new Map();
+    apartments.forEach((a) => {
+      const key = locationKey(a);
+      if (!map.has(key)) map.set(key, { key, name: key === NO_LOCATION ? 'بدون موقع' : key, units: [] });
+      map.get(key).units.push(a);
+    });
+    const groups = Array.from(map.values()).map((g) => ({
+      ...g,
+      units: applyOrder(g.units, activeOrder.units, (u) => u.id),
+    }));
+    const rank = new Map(activeOrder.locations.map((k, i) => [k, i]));
+    return groups
+      .map((g, i) => ({ g, i, r: rank.has(g.key) ? rank.get(g.key) : Infinity }))
+      .sort((a, b) => {
+        if (a.r === b.r) {
+          if (a.g.key === NO_LOCATION) return 1;
+          if (b.g.key === NO_LOCATION) return -1;
+          return a.i - b.i;
+        }
+        if (a.r === Infinity) return 1;
+        if (b.r === Infinity) return -1;
+        return a.r - b.r;
+      })
+      .map((x) => x.g);
+  }, [apartments, activeOrder]);
+
+  // The unit filter drives BOTH layouts — switching views never drops a
+  // filter the user set.
+  const visibleGroups = useMemo(() => {
+    if (unitFilter.length === 0) return orderedGroups;
+    const allowed = new Set(unitFilter);
+    return orderedGroups
+      .map((g) => ({ ...g, units: g.units.filter((u) => allowed.has(u.id)) }))
+      .filter((g) => g.units.length > 0);
+  }, [orderedGroups, unitFilter]);
+
+  const visibleUnits = useMemo(() => {
+    if (unitFilter.length === 0) return orderedUnits;
+    const allowed = new Set(unitFilter);
+    return orderedUnits.filter((u) => allowed.has(u.id));
+  }, [orderedUnits, unitFilter]);
+
+  /* ---- Putting the table in order ---------------------------------------- */
+
+  // The stored list of every unit, in the desk's order.
+  const storedUnitIds = useMemo(
+    () => applyOrder(apartments, activeOrder.units, (a) => a.id).map((a) => a.id),
+    [apartments, activeOrder]
+  );
+
+  // A move inside the flat timeline: any unit can take any place.
+  const handleUnitReorder = useCallback((from, to) => {
+    const visible = visibleUnits.map((u) => u.id);
+    const nextList = moveWithin(storedUnitIds, visible, from, to);
+    updateOrder({ units: nextList });
+  }, [storedUnitIds, updateOrder, visibleUnits]);
+
+  // The same move, made from inside one building's rail in the monthly
+  // grid: there a unit can only take the place of another unit of the
+  // same building.
+  const handleRailReorder = useCallback((groupKey, from, to) => {
+    const group = visibleGroups.find((g) => g.key === groupKey);
+    if (!group) return;
+    const subset = group.units.map((u) => u.id);
+    const nextList = moveWithin(storedUnitIds, subset, from, to);
+    updateOrder({ units: nextList });
+  }, [storedUnitIds, updateOrder, visibleGroups]);
+
+  const handleLocationReorder = useCallback((from, to) => {
+    const stored = orderedGroups.map((g) => g.key);
+    const next = moveWithin(stored, visibleGroups.map((g) => g.key), from, to);
+    updateOrder({ locations: next });
+  }, [orderedGroups, updateOrder, visibleGroups]);
+
+  const unitIds = useMemo(() => visibleUnits.map((u) => u.id), [visibleUnits]);
+
+  const unitDrag = useOrderDrag({
+    ids: unitIds,
+    disabled: !canEdit,
+    animate: true,
+    nameOf: (id) => apartments.find((a) => a.id === id)?.name || 'وحدة',
+    onReorder: handleUnitReorder,
+  });
+
+  // The timeline's stays, in half-day geometry.
+  const timelineLayout = useMemo(() => {
+    const map = new Map();
+    const d0 = floorDay(rangeStart);
+    const dEnd = floorDay(rangeEnd);
+    visibleUnits.forEach((u) => {
+      const list = bookings.filter((b) => b.apartmentId === u.id);
+      const { items, laneCount } = positionStays(list, d0, dEnd);
+      map.set(u.id, { items, laneCount, blocked: blockedNights(list, d0, dEnd) });
+    });
+    return map;
+  }, [bookings, rangeStart, rangeEnd, visibleUnits]);
+
+  // A drag may only run over nights that are still free.
+  const startDrag = useCallback((unit, i) => {
+    const layout = timelineLayout.get(unit.id);
+    if (!layout || layout.blocked.has(i)) return;
+    setDragSel({ aptId: unit.id, anchor: i, lo: i, hi: i });
+  }, [timelineLayout]);
+
+  const extendDrag = useCallback((unit, i) => {
+    setDragSel((prev) => {
+      if (!prev || prev.aptId !== unit.id) return prev;
+      const layout = timelineLayout.get(unit.id);
+      const bounds = freeBounds(prev.anchor, layout?.blocked || new Set(), range.length - 1);
+      const next = clampRange(prev.anchor, i, bounds);
+      return { ...prev, lo: next.lo, hi: next.hi };
+    });
+  }, [range.length, timelineLayout]);
 
   // Resolve the LIVE booking from state (not the stale object captured at
   // click time) so totals/badge refresh the instant a payment is recorded.
@@ -346,45 +376,81 @@ export default function AvailabilityView({ openBookingForm }) {
 
   return (
     <div className="flex-1 min-h-0 h-full w-full bg-canvas dark:bg-surface-dark rounded-lg border border-hairline dark:border-hairline-dark overflow-hidden flex flex-col">
-      <div className="p-3 md:p-4 border-b border-hairline-soft dark:border-hairline-dark flex justify-between items-center gap-2 bg-canvas dark:bg-surface-dark">
-        <div className="flex items-center space-x-reverse space-x-2 md:space-x-4 min-w-0 flex-1 md:flex-none">
+      <span className="sr-only" aria-live="polite">{unitDrag.liveMessage}</span>
+      <div className="p-3 md:p-4 border-b border-hairline-soft dark:border-hairline-dark flex flex-col gap-2 md:flex-row md:items-center md:gap-4 bg-canvas dark:bg-surface-dark">
+        {/* Cluster 1 — identity, navigation, span. On a phone this is the
+            first row; the layout switcher sits on its own row below. */}
+        <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1 md:flex-none">
           <h3 className="font-semibold text-ink dark:text-white flex items-center gap-1 md:gap-2 text-xs md:text-lg tracking-tight leading-tight whitespace-nowrap shrink-0">
             <Calendar size={14} className="text-ink dark:text-white shrink-0 md:hidden" />
             <Calendar size={20} className="text-ink dark:text-white shrink-0 hidden md:block" />
-            <span className="md:hidden">{rangeLabelShort}</span>
-            <span className="hidden md:inline me-4">{rangeLabel}</span>
+            {layout === 'monthly' ? (
+              <span className="me-4">{monthYearLabel}</span>
+            ) : (
+              <>
+                <span className="md:hidden">{rangeLabelShort}</span>
+                <span className="hidden md:inline me-4">{rangeLabel}</span>
+              </>
+            )}
           </h3>
-          <div className="hidden md:flex items-center space-x-reverse space-x-1 bg-canvas dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft rounded-md p-0.5 md:p-1 shrink-0">
+
+          {/* Navigation. On a phone the timeline reaches other days through
+              the mini calendar in the filter sheet, so the arrows only show
+              there when the monthly layout needs month stepping. */}
+          <div className={`${layout === 'monthly' ? 'flex' : 'hidden md:flex'} items-center space-x-reverse space-x-1 bg-canvas dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft rounded-md p-0.5 md:p-1 shrink-0`}>
             <button onClick={handleNextMonth} className="p-1 hover:bg-surface-soft dark:hover:bg-hairline-dark rounded text-muted hover:text-ink dark:hover:text-white transition-colors"><ChevronRight size={14} className="md:hidden" /><ChevronRight size={18} className="hidden md:block" /></button>
-            <button onClick={handleToday} className="px-1.5 md:px-4 text-xs font-semibold text-body dark:text-body-dark hover:bg-surface-soft dark:hover:bg-hairline-dark hover:text-ink dark:hover:text-white rounded py-0.5 md:py-1 transition-colors">اليوم</button>
+            <button onClick={handleToday} className="px-1.5 md:px-4 text-xs font-semibold text-body dark:text-body-dark hover:bg-surface-soft dark:hover:bg-hairline-dark hover:text-ink dark:hover:text-white rounded py-0.5 md:py-1 transition-colors">
+              <span className="md:hidden">{layout === 'monthly' ? 'شهر' : 'اليوم'}</span>
+              <span className="hidden md:inline">{layout === 'monthly' ? 'هذا الشهر' : 'اليوم'}</span>
+            </button>
             <button onClick={handlePrevMonth} className="p-1 hover:bg-surface-soft dark:hover:bg-hairline-dark rounded text-muted hover:text-ink dark:hover:text-white transition-colors"><ChevronLeft size={14} className="md:hidden" /><ChevronLeft size={18} className="hidden md:block" /></button>
           </div>
 
-          {/* View mode: pills on both platforms. Compact sizing on mobile so
-              all three options stay visible and no dropdown menu covers the
-              availability grid below. */}
-          <div className="nav-pill-group shrink-0 flex-1 md:flex-none min-w-0">
-            {[{ id: 'week', t: 'أسبوع' }, { id: 'half', t: 'نصف شهر' }, { id: 'month', t: 'شهر' }].map(v => (
-              <button
-                key={v.id}
-                onClick={() => setViewMode(v.id)}
-                className={`nav-pill text-2xs md:text-xs px-1.5 md:px-3 py-1 md:py-1.5 flex-1 md:flex-none text-center ${viewMode === v.id ? 'nav-pill-active' : ''}`}
-              >
-                {v.t}
-              </button>
-            ))}
-          </div>
+          {/* Span: an inline mode switch, not a tab bar — the same grid,
+              shown over a different span. The monthly layout always shows a
+              whole calendar month, so it has no span to switch. */}
+          {layout === 'timeline' && (
+            <SegmentedControl
+              options={[
+                { value: 'week', label: 'أسبوع' },
+                { value: 'half', label: 'نصف شهر', shortLabel: 'نصف' },
+                { value: 'month', label: 'شهر' },
+              ]}
+              value={viewMode}
+              onChange={setViewMode}
+              ariaLabel="نطاق عرض التوفر"
+              role="radiogroup"
+              size="sm"
+              className="shrink-0 flex-1 md:flex-none min-w-0"
+              itemClassName="text-2xs md:text-xs px-1.5 md:px-3 flex-1 md:flex-none text-center"
+            />
+          )}
         </div>
 
-        <div className="flex items-center space-x-reverse space-x-4 shrink-0">
-          <p className="badge-pill text-muted dark:text-body-dark hidden lg:inline-flex">
-            اسحب على الخلايا الفارغة لإنشاء حجز
-          </p>
-          <div className="relative" ref={filterRef}>
-            <button
-              onClick={() => { setPickerMonth(new Date(currentDate)); setFilterOpen(o => !o); }}
-              className={`btn-secondary h-8 md:h-9 px-2 md:px-3 text-xs shrink-0 ${filterOpen ? 'border-ink dark:border-white' : ''}`}
-              aria-label={unitFilterLabel}
+        {/* Cluster 2 — the layout switcher (a real tab bar: it swaps the
+            whole content area) plus the filter sheet trigger. */}
+        <div className="flex items-center gap-2 md:gap-4 flex-1 md:flex-none justify-end">
+          <SegmentedControl
+            options={[
+              { value: 'timeline', label: 'عرض الجدول الزمني', shortLabel: 'زمني', icon: GanttChart, controls: 'availability-panel' },
+              { value: 'monthly', label: 'عرض الشبكة الشهرية', shortLabel: 'شبكة', icon: LayoutGrid, controls: 'availability-panel' },
+            ]}
+            value={layout}
+            onChange={setLayout}
+            ariaLabel="طريقة عرض جدول التوفر"
+            className="flex-1 md:flex-none min-w-0"
+            itemClassName="flex-1 md:flex-none justify-center text-2xs md:text-xs px-2 md:px-3"
+          />
+
+          <div className="flex items-center space-x-reverse space-x-4 shrink-0">
+            <p className="badge-pill text-muted dark:text-body-dark hidden lg:inline-flex">
+              {layout === 'monthly' ? 'انقر على يوم فارغ لإنشاء حجز' : 'اسحب على الخلايا الفارغة لإنشاء حجز'}
+            </p>
+            <div className="relative" ref={filterRef}>
+              <button
+                onClick={() => { setPickerMonth(new Date(currentDate)); setFilterOpen(o => !o); }}
+                className={`btn-secondary h-8 md:h-9 px-2 md:px-3 text-xs shrink-0 ${filterOpen ? 'border-ink dark:border-white' : ''}`}
+                aria-label={unitFilterLabel}
             >
               <Filter size={14} className="md:hidden" />
               <Filter size={15} className="hidden md:block" />
@@ -438,12 +504,10 @@ export default function AvailabilityView({ openBookingForm }) {
                   </div>
                   <div className="max-h-44 overflow-y-auto space-y-0.5 pl-0.5">
                     {apartments.map(a => {
-                      const pal = UNIT_PALETTE[(unitIndex[a.id] ?? 0) % UNIT_PALETTE.length];
                       const checked = unitFilter.length === 0 || unitFilter.includes(a.id);
                       return (
                         <label key={a.id} className="flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-surface-soft dark:hover:bg-surface-dark-elevated cursor-pointer">
                           <input type="checkbox" checked={checked} onChange={(e) => toggleUnit(a.id, e.target.checked)} className="w-4 h-4 accent-black rounded" />
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: darkMode ? pal.dtx : pal.tx }}></span>
                           <span className="text-sm text-ink dark:text-white truncate">{a.name}</span>
                         </label>
                       );
@@ -454,9 +518,31 @@ export default function AvailabilityView({ openBookingForm }) {
             )}
           </div>
         </div>
+        </div>
       </div>
 
       {loading ? (
+        layout === 'monthly' ? (
+          <div className="flex-1 min-h-0 overflow-y-auto bg-canvas dark:bg-surface-dark p-3 md:p-4 pb-24 md:pb-0">
+            <div className="animate-pulse space-y-5">
+              {[0, 1, 2].map(g => (
+                <div key={g} className="space-y-3">
+                  <div className="h-10 w-48 bg-surface-strong dark:bg-hairline-dark rounded-lg"></div>
+                  <div className="grid gap-3 md:gap-4 md:grid-cols-2 2xl:grid-cols-3">
+                    {[0, 1, 2].map(c => (
+                      <div key={c} className="rounded-lg border border-hairline-soft dark:border-hairline-dark-soft p-3 space-y-2">
+                        <div className="h-4 w-28 bg-surface-strong dark:bg-hairline-dark rounded"></div>
+                        {[0, 1, 2, 3, 4].map(r => (
+                          <div key={r} className="h-12 bg-surface-strong/60 dark:bg-hairline-dark/50 rounded"></div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
         <div className="flex-1 min-h-0 overflow-auto bg-canvas dark:bg-surface-dark select-none pt-2 md:pt-0 pb-24 md:pb-0">
           <div className="animate-pulse">
             <div style={{ display: 'grid', gridTemplateColumns: `${skeletonUnitCol}px repeat(7, minmax(40px, 1fr))`, minWidth: 'min-content' }}>
@@ -483,25 +569,35 @@ export default function AvailabilityView({ openBookingForm }) {
             </div>
           </div>
         </div>
+        )
+      ) : layout === 'monthly' ? (
+        <div id="availability-panel" role="tabpanel">
+          <MonthlyGridSchedule
+            groups={visibleGroups}
+            bookings={bookings}
+            month={currentDate}
+            darkMode={darkMode}
+            canSeePrices={canSeePrices}
+            canBook={canBook}
+            canReorder={canEdit}
+            onReorderUnits={handleRailReorder}
+            onReorderLocations={handleLocationReorder}
+            onOpenBooking={({ apartmentId, startDate, endDate }) =>
+              openBookingForm({ apartmentId, startDate, ...(endDate ? { endDate } : {}) })}
+            onOpenBookingDetails={openDetails}
+          />
+        </div>
       ) : (() => {
         const wd = ['أحد','إثن','ثلا','أرب','خمي','جمع','سبت'];
         const N = range.length;
-        const canBook = user?.role === 'admin' || user?.permissions?.canBook;
-        const visibleUnits = unitFilter.length === 0 ? apartments : apartments.filter(a => unitFilter.includes(a.id));
-        const pad = n => String(n).padStart(2, '0');
         const minCol = viewMode === 'week' ? 90 : viewMode === 'half' ? 60 : 40;
         const rowH = 46;
 
-        // Unit column narrower on mobile (100px) than desktop (150px) so
+        // Unit column narrower on mobile (108px) than desktop (172px) so
         // more date columns fit within the visible viewport before needing
         // to scroll horizontally.
         const isMobile = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 767px)').matches;
-        const unitCol = isMobile ? 100 : 150;
-
-        const dayMs = 86400000;
-        const floorDay = dt => Math.floor(new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime() / dayMs);
-        const d0 = floorDay(rangeStart);
-        const dEnd = floorDay(rangeEnd);
+        const unitCol = isMobile ? 108 : 172;
         const todayN = floorDay(new Date());
         const isWknd = (dt) => { const g = dt.getDay(); return g === 5 || g === 6; };
         const cellBg = (today, wknd, r) => {
@@ -511,12 +607,15 @@ export default function AvailabilityView({ openBookingForm }) {
           return undefined;
         };
         const frozenShadow = { boxShadow: '-6px 0 10px -8px rgba(0,0,0,0.12)' };
-        const neutralFill = darkMode ? '#201e1c' : '#ffffff';
-        const neutralBorder = darkMode ? '#33302c' : '#e5e7eb';
+
+        // Two tracks per day. The seam between them is noon — the hour a
+        // room changes hands. The seam is never drawn: the stays say it
+        // by starting and ending in the middle of a day.
+        const halfMin = Math.max(10, Math.round(minCol / 2));
 
         return (
-          <div className="flex-1 min-h-0 overflow-auto bg-canvas dark:bg-surface-dark select-none pt-2 md:pt-0 pb-24 md:pb-0">
-            <div style={{ display: 'grid', gridTemplateColumns: `${unitCol}px repeat(${N}, minmax(${minCol}px, 1fr))`, minWidth: 'min-content' }}>
+          <div id="availability-panel" role="tabpanel" className="flex-1 min-h-0 overflow-auto bg-canvas dark:bg-surface-dark select-none pt-2 md:pt-0 pb-24 md:pb-0">
+            <div style={{ display: 'grid', gridTemplateColumns: `${unitCol}px repeat(${N * 2}, minmax(${halfMin}px, 1fr))`, minWidth: 'min-content' }}>
               {/* corner */}
               <div className="sticky top-0 right-0 z-40 bg-canvas dark:bg-surface-dark border-b border-l border-hairline-soft dark:border-hairline-dark flex items-center justify-center text-xs font-semibold text-muted dark:text-body-dark" style={{ gridColumn: 1, gridRow: 1, height: 46, ...frozenShadow }}>
                 الوحدة
@@ -526,91 +625,141 @@ export default function AvailabilityView({ openBookingForm }) {
                 const isToday = floorDay(dt) === todayN;
                 const wknd = isWknd(dt);
                 return (
-                  <div key={`h${i}`} className="sticky top-0 z-30 bg-canvas dark:bg-surface-dark border-b border-l border-hairline-soft dark:border-hairline-dark flex flex-col items-center justify-center" style={{ gridColumn: 2 + i, gridRow: 1, height: 46, ...(isToday ? { borderLeft: '2px solid rgb(var(--accent-rgb))' } : {}) }}>
+                  <div key={`h${i}`} className="sticky top-0 z-30 bg-canvas dark:bg-surface-dark border-b border-l border-hairline-soft dark:border-hairline-dark flex flex-col items-center justify-center" style={{ gridColumn: `${2 + 2 * i} / span 2`, gridRow: 1, height: 46, ...(isToday ? { borderLeft: '2px solid rgb(var(--accent-rgb))' } : {}) }}>
                     <span className={`text-sm font-semibold w-6 h-6 flex items-center justify-center rounded-full ${isToday ? 'bg-accent text-white' : wknd ? 'text-muted-soft' : 'text-body dark:text-body-dark'}`}>{dt.getDate()}</span>
                     <span className="text-2xs mt-0.5 text-muted-soft">{wd[dt.getDay()]}</span>
                   </div>
                 );
               })}
 
-              {/* unit rows */}
-              {visibleUnits.map((apt, r) => {
-                const row = r + 2;
-                const pal = UNIT_PALETTE[(unitIndex[apt.id] ?? 0) % UNIT_PALETTE.length];
-                const unitColor = darkMode ? pal.dtx : pal.tx;
-                const aptBookings = bookings.filter(b => b.apartmentId === apt.id && b.status !== 'cancelled' && b.status !== 'checked_out_early');
+              {/* one row per unit — the table is flat: no buildings, no
+                  bands, just the rooms in the order the desk chose. */}
+              {visibleUnits.map((apt, ri) => {
+                const gridRow = ri + 2;
+                const layout = timelineLayout.get(apt.id);
+                const laneCount = layout?.laneCount || 1;
+                const barH = 32;
+                const barGap = 2;
+                const blockH = laneCount * barH + (laneCount - 1) * barGap;
+                const unitRowH = Math.max(rowH, blockH + 14);
+                const dragging = unitDrag.isMoving && unitDrag.dragId === apt.id;
+
                 return (
                   <Fragment key={apt.id}>
-                    {/* sticky unit label */}
-                    <div className="sticky right-0 z-20 border-b border-l border-hairline-soft dark:border-hairline-dark flex items-center gap-2 px-3" style={{ gridColumn: 1, gridRow: row, height: rowH, ...frozenShadow, backgroundColor: r % 2 === 1 ? (darkMode ? '#161514' : '#fcfcfb') : (darkMode ? '#101010' : '#ffffff') }}>
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: unitColor }}></span>
+                    {/* the unit's name plate */}
+                    <div
+                      ref={unitDrag.register(apt.id)}
+                      data-ord-part={apt.id}
+                      data-dragging={dragging ? 'true' : 'false'}
+                      className="ord-row ord-item sticky right-0 z-20 border-b border-l border-hairline-soft dark:border-hairline-dark flex items-center gap-2 px-2"
+                      style={{ gridColumn: 1, gridRow, height: unitRowH, ...frozenShadow, backgroundColor: ri % 2 === 1 ? (darkMode ? '#161514' : '#fcfcfb') : (darkMode ? '#101010' : '#ffffff') }}
+                    >
                       <span className="text-sm font-semibold text-ink dark:text-white truncate">{apt.name}</span>
+                      {canEdit && (
+                        <OrderGrip
+                          label={`إعادة ترتيب ${apt.name}`}
+                          dragProps={unitDrag.gripProps(apt.id)}
+                          active={unitDrag.dragId === apt.id}
+                          className="mr-auto"
+                        />
+                      )}
                     </div>
-                    {/* empty day cells — click or drag to create */}
+
+                    {/* the days */}
                     {range.map((dt, i) => {
                       const isToday = floorDay(dt) === todayN;
                       const wknd = isWknd(dt);
-                      const inDrag = dragSel && dragSel.aptId === apt.id && i >= Math.min(dragSel.startIdx, dragSel.curIdx) && i <= Math.max(dragSel.startIdx, dragSel.curIdx);
                       return (
                         <div
                           key={`c${apt.id}-${i}`}
-                          onMouseDown={canBook ? (ev) => { ev.preventDefault(); setDragSel({ aptId: apt.id, startIdx: i, curIdx: i }); } : undefined}
-                          onMouseEnter={canBook ? () => setDragSel(prev => (prev && prev.aptId === apt.id) ? { ...prev, curIdx: i } : prev) : undefined}
-                          className={`border-b border-l border-hairline-soft dark:border-hairline-dark transition-colors ${canBook ? 'cursor-pointer hover:bg-surface-soft dark:hover:bg-surface-dark-elevated/60' : ''}`}
-                          style={{ gridColumn: 2 + i, gridRow: row, height: rowH, backgroundColor: inDrag ? 'rgb(var(--accent-rgb) / 0.14)' : cellBg(isToday, wknd, r), ...(isToday ? { borderLeft: '2px solid rgb(var(--accent-rgb))' } : {}) }}
+                          data-ord-part={apt.id}
+                          onMouseDown={canBook ? (ev) => { ev.preventDefault(); startDrag(apt, i); } : undefined}
+                          onMouseEnter={canBook ? () => extendDrag(apt, i) : undefined}
+                          className={`ord-part border-b border-l border-hairline-soft dark:border-hairline-dark ${canBook ? 'cursor-pointer hover:bg-surface-soft dark:hover:bg-surface-dark-elevated/60' : ''}`}
+                          style={{
+                            gridColumn: `${2 + 2 * i} / span 2`,
+                            gridRow,
+                            height: unitRowH,
+                            backgroundColor: cellBg(isToday, wknd, ri),
+                            ...(isToday ? { borderLeft: '2px solid rgb(var(--accent-rgb))' } : {}),
+                          }}
                           title={canBook ? 'اسحب لإنشاء حجز' : ''}
                         ></div>
                       );
                     })}
-                    {/* booking bars */}
-                    {aptBookings.map(b => {
-                      const bs = floorDay(new Date(b.startDate));
-                      const be = floorDay(new Date(b.endDate));
-                      if (be < d0 || bs > dEnd) return null;
-                      const startIdx = Math.max(0, bs - d0);
-                      const endIdx = Math.min(N - 1, be - d0);
-                      const span = Math.max(1, endIdx - startIdx + 1);
-                      const contStart = bs < d0;
-                      const contEnd = be > dEnd;
-                      const isPending = b.status === 'pending';
-                      const isCurrent = !isPending && bs <= todayN && be >= todayN;
-                      const isPast = !isPending && be < todayN;
 
-                      let fill = neutralFill, brd = neutralBorder, txt = darkMode ? '#e7e5e4' : '#1c1917';
-                      if (isCurrent) { fill = darkMode ? 'rgb(var(--accent-rgb) / 0.24)' : 'rgb(var(--accent-rgb) / 0.12)'; brd = 'rgb(var(--accent-rgb))'; txt = darkMode ? '#ffffff' : 'var(--accent-strong)'; }
+                    {/* the stay being drawn — it already has the shape it
+                        will keep: it starts in the middle of the arrival
+                        day and ends in the middle of the departure day. */}
+                    {dragSel && dragSel.aptId === apt.id && (
+                      <div
+                        className="stay-preview ord-part"
+                        data-ord-part={apt.id}
+                        style={{
+                          gridColumn: `${3 + 2 * dragSel.lo} / span ${Math.max(1, 2 * (dragSel.hi - dragSel.lo))}`,
+                          gridRow,
+                          alignSelf: 'start',
+                          marginTop: (unitRowH - blockH) / 2,
+                          height: barH,
+                          zIndex: 2,
+                        }}
+                      ></div>
+                    )}
+
+                    {/* the stays */}
+                    {(layout?.items || []).map((it) => {
+                      const b = it.booking;
+                      const isPending = b.status === 'pending';
+                      const isCurrent = !isPending && it.startDay <= todayN && it.endDay >= todayN;
+                      const isPast = !isPending && it.endDay < todayN;
+
+                      // A stay wears the state of its stay, not the colour
+                      // of its room: black for the ones still to come,
+                      // grey for the ones that are over, and the accent
+                      // for the room somebody is in right now.
+                      const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
 
                       const style = {
-                        gridColumn: `${2 + startIdx} / span ${span}`,
-                        gridRow: row,
+                        gridColumn: `${2 + it.from} / span ${it.to - it.from + 1}`,
+                        gridRow,
+                        alignSelf: 'start',
+                        marginTop: (unitRowH - blockH) / 2 + it.lane * (barH + barGap),
+                        height: barH,
                         zIndex: 1,
-                        margin: '7px 2px',
                         overflow: 'hidden',
-                        borderRadius: 7,
-                        borderTopRightRadius: contStart ? 0 : 7,
-                        borderBottomRightRadius: contStart ? 0 : 7,
-                        borderTopLeftRadius: contEnd ? 0 : 7,
-                        borderBottomLeftRadius: contEnd ? 0 : 7,
-                        opacity: isPast ? 0.5 : 1,
+                        // The rounded cap is the whole sign of noon: the
+                        // stay begins in the middle of its first day (the
+                        // afternoon half — the left one, because the table
+                        // runs right to left) and ends in the middle of
+                        // its last day (the morning half — the right one).
+                        borderStartStartRadius: it.enters ? '999px' : 0,
+                        borderEndStartRadius: it.enters ? '999px' : 0,
+                        borderStartEndRadius: it.leaves ? '999px' : 0,
+                        borderEndEndRadius: it.leaves ? '999px' : 0,
+                        paddingInlineStart: it.enters ? '14px' : undefined,
+                        paddingInlineEnd: it.leaves ? '10px' : undefined,
                         ...(isPending
                           ? {}
-                          : { backgroundColor: fill, color: txt, border: `1px solid ${brd}`,
-                              borderRight: contStart ? `1px solid ${brd}` : `4px solid ${isCurrent ? 'rgb(var(--accent-rgb))' : unitColor}` }),
+                          : { backgroundColor: tone.bg, color: tone.tx, border: `1px solid ${tone.bd}` }),
                       };
-                      const nights = Math.max(1, be - bs);
+                      const nights = Math.max(1, it.endDay - it.startDay);
                       const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
                       const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices ? `${b.pricePerNight} ر.س/ليلة · ` : ''}${statusTxt}`;
                       return (
                         <div
                           key={b.id}
+                          data-ord-part={apt.id}
                           onClick={(ev) => { ev.stopPropagation(); openDetails(b); }}
                           onMouseDown={(ev) => ev.stopPropagation()}
                           title={tip}
-                          className={`self-center flex items-center gap-1 pr-2.5 pl-2 h-[32px] text-[12px] font-semibold cursor-pointer transition-all hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
+                          className={`stay-pill ord-part flex items-center gap-1 pr-2.5 pl-2 text-[12px] font-semibold cursor-pointer hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
                           style={style}
                         >
-                          {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="مقيم حالياً"></span>}
-                          <span className="truncate">{b.residentName}</span>
-                          {isPending && <span className="text-2xs opacity-70 shrink-0">(معلّق)</span>}
+                          {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-white/90 shrink-0" title="مقيم حالياً"></span>}
+                          <span className="stay-pill-label flex items-center gap-1 min-w-0">
+                            <span className="truncate">{b.residentName}</span>
+                            {isPending && <span className="text-2xs opacity-70 shrink-0">(معلّق)</span>}
+                          </span>
                         </div>
                       );
                     })}
@@ -625,6 +774,7 @@ export default function AvailabilityView({ openBookingForm }) {
           </div>
         );
       })()}
+
 
       {/* First Modal: List of bookings for the selected day */}
       {selectedDayBookings && !selectedBookingDetails && createPortal(
@@ -650,7 +800,6 @@ export default function AvailabilityView({ openBookingForm }) {
                       >
                         <div className="flex justify-between items-start mb-2">
                           <span className="font-semibold text-ink dark:text-white flex items-center gap-2">
-                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: UNIT_PALETTE[(unitIndex[booking.apartmentId] ?? 0) % UNIT_PALETTE.length].tx }}></span>
                             {apt?.name || 'وحدة غير معروفة'}
                           </span>
                           {booking.status === 'pending' ? (

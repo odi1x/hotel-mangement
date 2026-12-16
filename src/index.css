@@ -15,6 +15,14 @@
     /* Accent theme defaults (overridden at runtime from Settings). */
     --accent-rgb: 15 118 110;
     --accent-strong: #0b5d56;
+
+    /* Motion curves. The CSS keywords (ease-out, ease-in-out) are too weak
+       to read as intentional — they decelerate too late. These are the
+       curves every control in the app shares, so motion stays cohesive
+       across unrelated components. */
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   html {
@@ -136,17 +144,146 @@
   .badge-ghost   { @apply bg-surface-soft text-muted-soft dark:bg-surface-dark-elevated; }  /* departed */
   .badge-dashed  { @apply bg-transparent text-muted border border-dashed border-muted-soft; } /* early checkout */
 
-  /* ---- nav-pill-group: capsule track, white active pill ---- */
-  .nav-pill-group {
-    @apply inline-flex items-center gap-1 rounded-full bg-surface-soft p-1.5
+  /* ---- seg-group: segmented control -------------------------------------
+     The app's one signature "pick one of these" control. A soft capsule
+     track holds mutually exclusive segments; the active one fills with
+     near-black ink and flips to white text (Airbnb's category switcher).
+     In dark mode the fill inverts to white so the pill still reads as the
+     selected one against the dark track.
+
+     Every "button options" group in the app uses this — filters, sort
+     toggles, period pickers, the Today/Upcoming switcher, the settings
+     tabs. One look, one component language.
+
+     Use it like:
+       <div className="seg-group" role="tablist">
+         <button className={`seg-item ${active ? 'seg-item-active' : ''}`}>…</button>
+       </div>
+     -------------------------------------------------------------------- */
+  .seg-group {
+    @apply inline-flex items-center gap-1 rounded-full bg-surface-soft p-1
            dark:bg-surface-dark-elevated;
   }
-  .nav-pill {
-    @apply px-3.5 py-1.5 rounded-full text-sm font-medium text-muted
-           transition-colors hover:text-ink dark:hover:text-white;
+  .seg-item {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-full
+           px-4 py-2 text-sm font-semibold text-muted
+           transition-[color,background-color,transform] duration-150
+           active:scale-[0.97]
+           motion-reduce:transition-none motion-reduce:active:scale-100;
+    transition-timing-function: var(--ease-out);
   }
-  .nav-pill-active {
-    @apply bg-canvas text-ink shadow-pill dark:bg-hairline-dark-soft dark:text-white;
+  .seg-item-active {
+    @apply bg-primary text-white shadow-pill
+           dark:bg-white dark:text-ink;
+  }
+  /* Hover darkening only for real pointers — a touch tap would otherwise
+     leave a segment stuck in its hover colour. The active pill keeps its
+     own text colour, so it is excluded from the rule. */
+  @media (hover: hover) and (pointer: fine) {
+    .seg-item:not(.seg-item-active):hover {
+      @apply text-ink dark:text-white;
+    }
+  }
+  /* Tier-2 size: an inline mode switch that sits in a toolbar row next to
+     a title. Smaller, lighter, and it never gets the centred tab-bar
+     treatment — a mode is not a destination. */
+  .seg-group-sm .seg-item {
+    @apply px-3 py-1.5 text-[13px];
+  }
+  .seg-group-sm {
+    @apply p-0.5;
+  }
+
+  /* ---- chip: filter pill ----------------------------------------------
+     A filter narrows the list you are already on; a tab takes you
+     somewhere else. Chips deliberately carry NO capsule track — a row of
+     them must never read as a tab bar, and the track is what makes a
+     segmented control say "tab".
+
+     The active chip fills with ink, the same as an active segment, so the
+     two controls share the product's single selection language without
+     sharing the tab-bar silhouette.
+     -------------------------------------------------------------------- */
+  .chip {
+    @apply inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full
+           text-sm font-semibold border whitespace-nowrap
+           bg-canvas text-body border-hairline
+           transition-[color,background-color,border-color,transform]
+           duration-150 active:scale-[0.97]
+           dark:bg-surface-dark-elevated dark:text-body-dark dark:border-hairline-dark
+           motion-reduce:transition-none motion-reduce:active:scale-100;
+    transition-timing-function: var(--ease-out);
+  }
+  .chip-active {
+    @apply bg-ink text-white border-ink dark:bg-white dark:text-ink dark:border-white;
+  }
+  .chip-sm {
+    @apply h-8 px-3 text-[13px];
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .chip:not(.chip-active):hover {
+      @apply bg-surface-soft text-ink dark:bg-hairline-dark dark:text-white;
+    }
+  }
+
+  /* ---- select-control: a parameter on the page ------------------------
+     Ranges and sorts are inputs, not destinations. A native <select> gets
+     the OS picker on phones, keyboard semantics for free, and zero
+     dependencies — so it is dressed rather than re-implemented.
+     -------------------------------------------------------------------- */
+  .select-control {
+    @apply inline-flex items-center gap-2 h-9 px-3 rounded-md text-sm font-semibold
+           bg-canvas text-ink border border-hairline
+           transition-colors
+           dark:bg-surface-dark-elevated dark:text-white dark:border-hairline-dark;
+  }
+  .select-control select {
+    @apply appearance-none bg-transparent outline-none cursor-pointer
+           text-ink dark:text-white;
+  }
+  .select-control select option {
+    @apply bg-canvas text-ink dark:bg-surface-dark-elevated dark:text-white;
+  }
+  .select-control-sm {
+    @apply h-8 text-[13px];
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .select-control:hover {
+      @apply bg-surface-soft dark:bg-hairline-dark;
+    }
+  }
+
+  /* ---- pager ------------------------------------------------------------
+     Page numbers are not tabs. Wrapping them in a segmented track says
+     "you are switching views", which is the wrong idea — a pager moves
+     through one list. It gets its own plain, quiet form.
+     -------------------------------------------------------------------- */
+  .pager-btn {
+    @apply inline-flex items-center justify-center w-9 h-9 rounded-md
+           text-muted transition-[color,background-color,transform]
+           duration-150 active:scale-[0.97]
+           disabled:opacity-35 disabled:cursor-not-allowed
+           motion-reduce:transition-none motion-reduce:active:scale-100;
+    transition-timing-function: var(--ease-out);
+  }
+  .pager-num {
+    @apply inline-flex items-center justify-center min-w-9 h-9 px-2 rounded-md
+           text-sm font-semibold text-muted transition-[color,background-color,transform]
+           duration-150 active:scale-[0.97]
+           disabled:opacity-35 disabled:cursor-not-allowed
+           motion-reduce:transition-none motion-reduce:active:scale-100;
+    transition-timing-function: var(--ease-out);
+  }
+  .pager-num-active {
+    @apply bg-ink text-white dark:bg-white dark:text-ink;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .pager-btn:hover:not(:disabled) {
+      @apply bg-surface-soft text-ink dark:bg-hairline-dark dark:text-white;
+    }
+    .pager-num:hover:not(:disabled):not(.pager-num-active) {
+      @apply bg-surface-soft text-ink dark:bg-hairline-dark dark:text-white;
+    }
   }
 
   /* ---- monochrome icon action ---- */
@@ -324,20 +461,10 @@
     @apply text-xs text-muted dark:text-body-dark mt-0.5;
   }
 
-  /* ---- Tab underline: the "border-b-2 -mb-px" pattern used in Settings.
-     One layer tabs live above a shared bottom border and the active tab's
-     underline overlaps the border, hiding it selectively. Use it like:
-       <div className="flex gap-6 border-b border-hairline">
-         <button className={`tab-underline ${active === 'x' ? 'tab-underline-active' : ''}`}>...
-     -------------------------------------------------------------------- */
-  .tab-underline {
-    @apply relative pb-3 -mb-px border-b-2 border-transparent
-           text-sm font-semibold text-muted transition-colors
-           hover:text-ink dark:text-body-dark dark:hover:text-white;
-  }
-  .tab-underline-active {
-    @apply border-ink text-ink dark:border-white dark:text-white;
-  }
+  /* ---- Tab underline: retired.
+     The "border-b-2 -mb-px" underline tabs were replaced by the segmented
+     control (`.seg-group` / `.seg-item` / `.seg-item-active`), which every
+     button-options group in the app now uses. ---------------------------- */
 
   /* ---- Eyebrow: uppercase micro-label used above card titles / form fields ---- */
   .eyebrow {
@@ -353,6 +480,193 @@
   }
   .scrollbar-none::-webkit-scrollbar {
     display: none;
+  }
+
+  /* ---- Monthly grid schedule (جدول التوفر — monthly layout) -------------
+     The per-unit month grid needs a row height and a pill height that both
+     change at the phone/tablet boundary. They live in custom properties so
+     one media query can retune the whole grid instead of every cell
+     re-declaring its own breakpoint classes.
+
+     52px rows on a phone clear the 44px touch-target floor while still
+     fitting a day number and a booking pill in the same band without the
+     two touching.
+     -------------------------------------------------------------------- */
+  .mg-grid {
+    --mg-row-h: 52px;
+    --mg-pill-h: 24px;
+  }
+  @media (min-width: 768px) {
+    .mg-grid {
+      --mg-row-h: 58px;
+      --mg-pill-h: 28px;
+    }
+  }
+
+  /* Collapse/expand for the building sections. Animating the template row
+     from 0fr to 1fr lets the panel open and close at its natural height
+     without a magic max-height. Where the browser can't interpolate grid
+     template rows it simply snaps — a graceful fallback, never a broken
+     state. */
+  .mg-collapse {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 240ms var(--ease-out);
+  }
+  .mg-collapse[data-collapsed='true'] {
+    grid-template-rows: 0fr;
+  }
+  .mg-collapse > * {
+    overflow: hidden;
+    min-height: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mg-collapse {
+      transition: none;
+    }
+  }
+
+  /* ---- Unit plate (the rail under a building name) --------------------
+     A photo with no permanent caption. The name surfaces on hover — and
+     only for a real pointer, so a tap on a phone cannot leave a caption
+     stuck on the wrong plate — and it stays for the plate that is open. */
+  /* ---- Noon: a day is two halves -----------------------------------------
+      A guest leaves in the morning and arrives in the afternoon, so the
+      day has a seam in the middle of it. The table does NOT draw that
+      seam as a line — a line would split every cell into two boxes and
+      the table would read as a spreadsheet. The seam is only ever said
+      by the STAY: it begins in the middle of its first day (the
+      afternoon half — the left one, because the table runs right to
+      left) and ends in the middle of its last day (the morning half —
+      the right one). The rounded cap of the bar is the whole sign. */
+
+  /* ---- Reservation pill ----------------------------------------------------
+      A pill too narrow for a name becomes a plain bar of the unit's
+      colour — the colour still says who is in, and the name waits for
+      the details panel. */
+  .stay-pill {
+    container-type: inline-size;
+  }
+  @container (max-width: 76px) {
+    .stay-pill-label {
+      display: none;
+    }
+  }
+
+  /* ---- The stay being drawn -----------------------------------------------
+      While a new stay is dragged out, the table shows the stay itself —
+      the same shape it will have: a bar that starts in the middle of the
+      arrival day and ends in the middle of the departure day, with a
+      rounded cap at each end. It is a drawing, not a control, so the
+      pointer passes straight through it. */
+  .stay-preview {
+    background: rgb(var(--accent-rgb) / 0.18);
+    border: 1px solid rgb(var(--accent-rgb) / 0.5);
+    border-radius: 999px;
+    pointer-events: none;
+  }
+
+  /* ---- Ordering grips ------------------------------------------------------
+      A grip is a promise that the list can be arranged by hand, so it is
+      always there — but it stays quiet until a pointer comes near it. A
+      touch screen has no hover, so there it is simply always visible. */
+  .ord-grip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 22px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    color: rgb(var(--accent-rgb));
+    opacity: 0.4;
+    cursor: grab;
+    touch-action: none;
+    transition: opacity 140ms var(--ease-out), background-color 140ms var(--ease-out);
+  }
+  .ord-grip:hover {
+    background: rgb(var(--accent-rgb) / 0.1);
+    opacity: 1;
+  }
+  .ord-grip:active {
+    cursor: grabbing;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .ord-grip {
+      opacity: 0;
+    }
+    .ord-row:hover > .ord-grip,
+    .ord-grip:focus-visible,
+    .ord-grip[data-active='true'] {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ord-grip {
+      transition: none;
+    }
+  }
+
+  /* ---- The item being carried ----------------------------------------------
+      It lifts while it is held; the items around it glide into the place
+      it left. The offset is written by useOrderDrag as an inline
+      `translate` — and a translate, not a transform, so it can live
+      beside the `scale` of the lift without one cancelling the other. */
+  .ord-item {
+    transition-property: translate, scale;
+    transition-duration: 220ms, 180ms;
+    transition-timing-function: var(--ease-out);
+  }
+  .ord-item[data-dragging='true'] {
+    z-index: 6;
+    scale: 1.02;
+    box-shadow: 0 14px 30px -14px rgba(0, 0, 0, 0.38);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ord-item {
+      transition: none;
+    }
+  }
+
+  /* ---- The rest of the row -------------------------------------------------
+      The cells of a row and the stays sitting on them travel with the name
+      plate, so a row never comes apart while it moves. The properties are
+      listed one by one: `transition: all` would drag every layout property
+      into the animation. */
+  .ord-part {
+    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, filter, translate;
+    transition-duration: 150ms, 150ms, 150ms, 150ms, 150ms, 150ms, 150ms, 220ms;
+    transition-timing-function: var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ord-part {
+      transition: none;
+    }
+  }
+
+  .mg-plate-name {
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .mg-plate:hover .mg-plate-name {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .mg-plate:focus-visible .mg-plate-name {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .mg-plate[data-active='true'] .mg-plate-name {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mg-plate-name {
+      transition: none;
+    }
   }
 }
 

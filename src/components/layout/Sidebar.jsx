@@ -1,4 +1,4 @@
-import { Home, Calendar, Users, BarChart3, Moon, Sun, LogOut, Settings, PanelRightOpen, PanelRightClose, BellRing, Wallet, Wrench, TagsIcon, ArrowDownCircle, Sparkles, Handshake } from 'lucide-react';
+import { Home, Calendar, Users, BarChart3, Moon, Sun, LogOut, Settings, PanelRightOpen, PanelRightClose, ClipboardList, Wallet, ClipboardCheck, TagsIcon, ArrowDownCircle, Handshake } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -83,7 +83,7 @@ export default function Sidebar({ view, setView, isCollapsed, setIsCollapsed }) 
         {!isCollapsed && (
           <div
             className="flex items-center space-x-reverse space-x-2.5 flex-1 min-w-0 cursor-pointer"
-            onClick={() => setView('availability')}
+            onClick={() => setView('today')}
             title="رنت فلو"
           >
             <img src={logoWide} alt="رنت فلو" className="h-8 object-contain" />
@@ -100,10 +100,11 @@ export default function Sidebar({ view, setView, isCollapsed, setIsCollapsed }) 
       </div>
 
       <nav className="flex flex-col gap-1 w-full flex-1 justify-start min-h-0 overflow-y-auto scrollbar-none">
+        <SidebarItem icon={Sun} label="اليوم" id="today" view={view} setView={setView} isCollapsed={isCollapsed} />
         <SidebarItem icon={Calendar} label="التوفر" id="availability" view={view} setView={setView} isCollapsed={isCollapsed} />
         <SidebarItem icon={Home} label="الشقق" id="apartments" view={view} setView={setView} isCollapsed={isCollapsed} />
         {(user?.role === 'admin' || user?.permissions?.canBook) && (
-          <SidebarItem icon={BellRing} label="الطلبات" id="requests" badgeCount={pendingCount} view={view} setView={setView} isCollapsed={isCollapsed} />
+          <SidebarItem icon={ClipboardList} label="الطلبات" id="requests" badgeCount={pendingCount} view={view} setView={setView} isCollapsed={isCollapsed} />
         )}
         <SidebarItem icon={Users} label="سجل النزلاء" id="residents" view={view} setView={setView} isCollapsed={isCollapsed} />
         {(user?.role === 'admin' || user?.permissions?.canViewBalances) && (
@@ -112,11 +113,8 @@ export default function Sidebar({ view, setView, isCollapsed, setIsCollapsed }) 
         {(user?.role === 'admin' || user?.permissions?.canViewAnalytics) && (
           <SidebarItem icon={ArrowDownCircle} label="المصروفات" id="expenses" view={view} setView={setView} isCollapsed={isCollapsed} />
         )}
-        {(user?.role === 'admin' || user?.permissions?.canClean) && (
-          <SidebarItem icon={Sparkles} label="التنظيف" id="cleaning" badgeCount={pendingCleaningCount} view={view} setView={setView} isCollapsed={isCollapsed} />
-        )}
-        {(user?.role === 'admin' || user?.permissions?.canViewMaintenance) && (
-          <SidebarItem icon={Wrench} label="الصيانة" id="maintenance" badgeCount={urgentMaintenanceCount} view={view} setView={setView} isCollapsed={isCollapsed} />
+        {(user?.role === 'admin' || user?.permissions?.canClean || user?.permissions?.canViewMaintenance) && (
+          <SidebarItem icon={ClipboardCheck} label="العمليات" id="operations" badgeCount={pendingCleaningCount + urgentMaintenanceCount} view={view} setView={setView} isCollapsed={isCollapsed} />
         )}
         {(user?.role === 'admin' || user?.permissions?.canViewPricing) && (
           <SidebarItem icon={TagsIcon} label="الأسعار الموسمية" id="pricing" view={view} setView={setView} isCollapsed={isCollapsed} />
