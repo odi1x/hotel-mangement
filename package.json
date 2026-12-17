@@ -8,6 +8,7 @@
     "build": "prisma db push --accept-data-loss && vite build",
     "postinstall": "prisma generate",
     "lint": "eslint .",
+    "test:calendar": "node --test tests/calendar-sync.test.js",
     "preview": "vite preview",
     "seed:demo": "node prisma/seed.js"
   },
@@ -38,6 +39,7 @@
     "react-router-dom": "^6.30.4",
     "recharts": "^2.15.0",
     "tailwindcss": "^3.4.1",
+    "undici": "^7.30.5",
     "web-push": "^3.6.7"
   },
   "devDependencies": {

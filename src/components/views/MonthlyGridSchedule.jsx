@@ -718,7 +718,7 @@ function UnitMonthCard({
 
           const nights = Math.max(1, seg.endDay - seg.startDay);
           const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
-          const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices ? `${formatSAR(b.pricePerNight)} ر.س/ليلة · ` : ''}${statusTxt}`;
+          const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices && !b.isCalendarExternal ? `${formatSAR(b.pricePerNight)} ر.س/ليلة · ` : ''}${statusTxt}`;
 
           const lanes = data.rowLanes[seg.row - 2] || 1;
           // Every week row shares the same fourteen tracks, so a segment
@@ -765,7 +765,7 @@ function UnitMonthCard({
               )}
               <span className="stay-pill-label flex items-center gap-1 min-w-0">
                 <span className="text-[10px] md:text-[11px] font-semibold truncate leading-none">{b.residentName}</span>
-                {canSeePrices && (
+                {canSeePrices && !b.isCalendarExternal && (
                   <span className="text-[9px] md:text-[10px] font-medium opacity-70 shrink-0 tabular-nums leading-none">
                     {formatSAR(b.pricePerNight)}
                   </span>

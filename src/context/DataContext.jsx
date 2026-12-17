@@ -31,6 +31,7 @@ export const DataProvider = ({ children }) => {
 
   const [apartments, setApartments] = useState([]);
   const [bookings, setBookings] = useState([]);
+  const [calendarEvents, setCalendarEvents] = useState([]);
   const [licenses, setLicenses] = useState([]);
   const [maintenanceIssues, setMaintenanceIssues] = useState([]);
   const [pricingRules, setPricingRules] = useState([]);
@@ -110,6 +111,11 @@ export const DataProvider = ({ children }) => {
       setBookings(res.data);
       return res.data;
     } catch (err) { console.error(err); }
+  };
+
+  const fetchCalendarEvents = async ({ force = false } = {}) => {
+    if (force) fetchCache.delete('calendar-events');
+    await fetchWithTTL(`${API_BASE_URL}/calendar?action=events`, setCalendarEvents, 'calendar-events');
   };
 
   const fetchMaintenance = async () => {
@@ -416,6 +422,7 @@ export const DataProvider = ({ children }) => {
       // Core data everyone needs
       fetchApartments(),
       fetchBookings(), // full history for Balances/Excel export
+      fetchCalendarEvents(),
       fetchLicenses(),
       // Permission-gated data
       ...(shouldFetchMaintenance ? [fetchMaintenance()] : []),
@@ -643,6 +650,8 @@ export const DataProvider = ({ children }) => {
       apartments,
       licenses,
       bookings,
+      calendarEvents,
+      fetchCalendarEvents,
       analytics,
       analyticsFilter,
       setAnalyticsFilter,

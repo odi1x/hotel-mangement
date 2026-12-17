@@ -172,7 +172,18 @@ export default async function handler(req, res) {
         }
       });
 
-      if (overlapCount > 0) {
+      const externalOverlapCount = await prisma.calendarEvent.count({
+        where: {
+          apartmentId,
+          status: 'active',
+          AND: [
+            { startDate: { lt: queryEnd } },
+            { endDate: { gt: queryStart } }
+          ]
+        }
+      });
+
+      if (overlapCount + externalOverlapCount > 0) {
         return res.status(400).json({ message: 'هذه الوحدة محجوزة بالفعل في الفترة المحددة' });
       }
 
@@ -423,7 +434,28 @@ export default async function handler(req, res) {
         }
       });
 
-      if (overlapCount > 0) {
+      // Notes, prices, and guest details must remain editable after an
+      // imported conflict is reported. Only a changed stay needs a new
+      // external-overlap check.
+      const nextStatus = status || existing.status;
+      const becomesBlocking = nextStatus !== existing.status
+        && !['checked_out_early', 'cancelled', 'pending'].includes(nextStatus);
+      const stayChanged = apartmentId !== existing.apartmentId
+        || existing.startDate.getTime() !== start.getTime()
+        || existing.endDate.getTime() !== end.getTime()
+        || becomesBlocking;
+      const externalOverlapCount = stayChanged ? await prisma.calendarEvent.count({
+        where: {
+          apartmentId,
+          status: 'active',
+          AND: [
+            { startDate: { lt: queryEnd } },
+            { endDate: { gt: queryStart } }
+          ]
+        }
+      }) : 0;
+
+      if (overlapCount + externalOverlapCount > 0) {
         return res.status(400).json({ message: 'هذه الوحدة محجوزة بالفعل في الفترة المحددة' });
       }
 

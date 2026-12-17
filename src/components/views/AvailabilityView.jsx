@@ -11,6 +11,7 @@ import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '
 import { applyOrder, loadOrder, saveOrder, orderScope, locationKey, moveWithin, NO_LOCATION } from '../../lib/availabilityOrder';
 import { stayTone } from '../../lib/stayTone';
 import useOrderDrag from '../../lib/useOrderDrag';
+import { mergeCalendarStays } from '../../lib/calendarEvents';
 import PaymentStatusBadge from '../ui/PaymentStatusBadge';
 import PaymentLedgerModal from '../ui/PaymentLedgerModal';
 import OrderGrip from '../ui/OrderGrip';
@@ -20,7 +21,7 @@ import MonthlyGridSchedule from './MonthlyGridSchedule';
 const EMPTY_ORDER = { locations: [], units: {} };
 
 export default function AvailabilityView({ openBookingForm }) {
-  const { apartments, bookings, updateBooking, loading } = useData();
+  const { apartments, bookings, calendarEvents, updateBooking, loading } = useData();
   const { user } = useAuth();
   const canSeePrices = user?.role === 'admin' || user?.permissions?.canViewPrices !== false;
   const { darkMode } = useTheme();
@@ -39,6 +40,13 @@ export default function AvailabilityView({ openBookingForm }) {
   const dragRef = useRef(null);
   const pad2 = (n) => String(n).padStart(2, '0');
   const fmtDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+  // External events occupy dates exactly like bookings, but remain
+  // availability-only records with no guest ledger or financial totals.
+  const availabilityBookings = useMemo(
+    () => mergeCalendarStays(bookings, calendarEvents),
+    [bookings, calendarEvents]
+  );
 
   // Modals state
   const [selectedDayBookings, setSelectedDayBookings] = useState(null); // { date, bookings }
@@ -312,12 +320,12 @@ export default function AvailabilityView({ openBookingForm }) {
     const d0 = floorDay(rangeStart);
     const dEnd = floorDay(rangeEnd);
     visibleUnits.forEach((u) => {
-      const list = bookings.filter((b) => b.apartmentId === u.id);
+      const list = availabilityBookings.filter((b) => b.apartmentId === u.id);
       const { items, laneCount } = positionStays(list, d0, dEnd);
       map.set(u.id, { items, laneCount, blocked: blockedNights(list, d0, dEnd) });
     });
     return map;
-  }, [bookings, rangeStart, rangeEnd, visibleUnits]);
+  }, [availabilityBookings, rangeStart, rangeEnd, visibleUnits]);
 
   // A drag may only run over nights that are still free.
   const startDrag = useCallback((unit, i) => {
@@ -345,7 +353,8 @@ export default function AvailabilityView({ openBookingForm }) {
     ? apartments.find(a => a.id === detailBooking.apartmentId)
     : null;
   const detailTotals = detailBooking ? computeBookingTotals(detailBooking) : null;
-  const waUrl = detailBooking ? buildWhatsAppUrl(detailBooking.phone) : '';
+  const waUrl = detailBooking && !detailBooking.isCalendarExternal ? buildWhatsAppUrl(detailBooking.phone) : '';
+  const isExternalCalendarStay = !!detailBooking?.isCalendarExternal;
 
   const openDetails = (booking) => {
     setEditingNote(false);
@@ -574,7 +583,7 @@ export default function AvailabilityView({ openBookingForm }) {
         <div id="availability-panel" role="tabpanel">
           <MonthlyGridSchedule
             groups={visibleGroups}
-            bookings={bookings}
+            bookings={availabilityBookings}
             month={currentDate}
             darkMode={darkMode}
             canSeePrices={canSeePrices}
@@ -744,7 +753,7 @@ export default function AvailabilityView({ openBookingForm }) {
                       };
                       const nights = Math.max(1, it.endDay - it.startDay);
                       const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
-                      const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices ? `${b.pricePerNight} ر.س/ليلة · ` : ''}${statusTxt}`;
+                      const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices && !b.isCalendarExternal ? `${b.pricePerNight} ر.س/ليلة · ` : ''}${statusTxt}`;
                       return (
                         <div
                           key={b.id}
@@ -804,7 +813,7 @@ export default function AvailabilityView({ openBookingForm }) {
                           </span>
                           {booking.status === 'pending' ? (
                             <span className="badge-pill text-muted border border-dashed border-hairline dark:border-[#3a3a3a]">طلب معلق</span>
-                          ) : canSeePrices ? (
+                          ) : canSeePrices && !booking.isCalendarExternal ? (
                             <span className="badge-pill font-semibold">{booking.pricePerNight} ر.س</span>
                           ) : null}
                         </div>
@@ -846,7 +855,7 @@ export default function AvailabilityView({ openBookingForm }) {
 
             {/* Header */}
             <div className="px-4 py-3 md:px-5 md:py-4 border-b border-hairline-soft dark:border-hairline-dark flex justify-between items-center shrink-0">
-              <h2 className="text-base md:text-xl font-semibold tracking-tight text-ink dark:text-white">تفاصيل الحجز</h2>
+              <h2 className="text-base md:text-xl font-semibold tracking-tight text-ink dark:text-white">{isExternalCalendarStay ? 'حجز من تقويم خارجي' : 'تفاصيل الحجز'}</h2>
               <button onClick={closeDetails} className="icon-action shrink-0" aria-label="إغلاق">
                 <X size={20} />
               </button>
@@ -864,40 +873,49 @@ export default function AvailabilityView({ openBookingForm }) {
                   </div>
                 </div>
                 <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl">
-                  <div className="text-xs text-muted dark:text-body-dark flex items-center gap-1 mb-1"><User size={12} /> اسم النزيل</div>
+                  <div className="text-xs text-muted dark:text-body-dark flex items-center gap-1 mb-1"><User size={12} /> {isExternalCalendarStay ? 'المصدر / الحدث' : 'اسم النزيل'}</div>
                   <div className="font-semibold text-ink dark:text-white truncate">{detailBooking.residentName}</div>
                 </div>
 
-                {/* Phone + quick comms */}
-                <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl flex items-center justify-between gap-2 sm:col-span-2">
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    <Phone size={13} className="text-muted dark:text-body-dark shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs text-muted dark:text-body-dark">رقم التواصل</div>
-                      <div className="font-semibold text-ink dark:text-white truncate" dir="ltr">{sanitizePhone(detailBooking.phone)}</div>
+                {/* Phone + quick comms for internal bookings; external feeds
+                    expose only their source, never fabricated contact data. */}
+                {isExternalCalendarStay ? (
+                  <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl sm:col-span-2">
+                    <div className="text-xs text-muted dark:text-body-dark flex items-center gap-1 mb-1"><Calendar size={12} /> إدارة الحجز</div>
+                    <div className="text-sm font-semibold text-ink dark:text-white">{detailBooking.source}</div>
+                    <p className="text-xs text-muted dark:text-body-dark mt-1">عدّل الحجز أو ألغِه في المنصة الأصلية، ثم ستنعكس التغييرات هنا بعد المزامنة.</p>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl flex items-center justify-between gap-2 sm:col-span-2">
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <Phone size={13} className="text-muted dark:text-body-dark shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs text-muted dark:text-body-dark">رقم التواصل</div>
+                        <div className="font-semibold text-ink dark:text-white truncate" dir="ltr">{sanitizePhone(detailBooking.phone)}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {waUrl && (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-accent-soft text-accent-strong text-xs font-semibold hover:bg-accent/15 transition-colors"
+                        >
+                          <MessageCircle size={14} />
+                          <span>واتساب</span>
+                        </a>
+                      )}
+                      <a
+                        href={`tel:${sanitizePhone(detailBooking.phone).replace(/\s/g, '')}`}
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-surface-soft dark:bg-surface-dark-elevated text-body dark:text-body-dark hover:text-ink dark:hover:text-white transition-colors"
+                        aria-label="اتصال"
+                      >
+                        <Phone size={15} />
+                      </a>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {waUrl && (
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-accent-soft text-accent-strong text-xs font-semibold hover:bg-accent/15 transition-colors"
-                      >
-                        <MessageCircle size={14} />
-                        <span>واتساب</span>
-                      </a>
-                    )}
-                    <a
-                      href={`tel:${sanitizePhone(detailBooking.phone).replace(/\s/g, '')}`}
-                      className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-surface-soft dark:bg-surface-dark-elevated text-body dark:text-body-dark hover:text-ink dark:hover:text-white transition-colors"
-                      aria-label="اتصال"
-                    >
-                      <Phone size={15} />
-                    </a>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Dates */}
@@ -914,7 +932,7 @@ export default function AvailabilityView({ openBookingForm }) {
               </div>
 
               {/* Financial summary */}
-              {canSeePrices && (
+              {canSeePrices && !isExternalCalendarStay && (
                 <div className="p-4 bg-surface-soft dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft rounded-xl space-y-2">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-sm font-bold text-ink dark:text-white flex items-center gap-1"><Receipt size={13} /> الملخّص المالي</span>
@@ -952,9 +970,9 @@ export default function AvailabilityView({ openBookingForm }) {
               <div className="p-4 bg-surface-soft dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft rounded-xl">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span className="text-xs text-muted dark:text-body-dark flex items-center gap-1">
-                    <MessageSquare size={12} /> ملاحظة النزيل
+                    <MessageSquare size={12} /> {isExternalCalendarStay ? 'وصف الحدث الخارجي' : 'ملاحظة النزيل'}
                   </span>
-                  {canEdit && !editingNote && (
+                  {canEdit && !isExternalCalendarStay && !editingNote && (
                     <button
                       type="button"
                       onClick={startNoteEdit}
@@ -1005,26 +1023,32 @@ export default function AvailabilityView({ openBookingForm }) {
 
             {/* Actions footer — 44px tap targets, stacked on mobile */}
             <div className="p-4 border-t border-hairline-soft dark:border-hairline-dark flex flex-col sm:flex-row gap-2 shrink-0">
-              {canSeePrices && (
-                <button
-                  onClick={() => setLedgerBooking(detailBooking)}
-                  className="btn-accent h-11 w-full sm:flex-1 text-sm"
-                >
-                  <Wallet size={16} />
-                  <span>تسجيل دفعة</span>
-                </button>
-              )}
-              {canEdit && (
-                <button
-                  onClick={() => {
-                    const bookingToEdit = detailBooking;
-                    closeDetails();
-                    openBookingForm(bookingToEdit);
-                  }}
-                  className="btn-primary h-11 w-full sm:w-auto px-5 text-sm"
-                >
-                  تعديل الحجز
-                </button>
+              {isExternalCalendarStay ? (
+                <p className="text-xs text-muted dark:text-body-dark text-center w-full">هذا حدث لإغلاق التواريخ فقط؛ لا ينشئ سجل نزيل أو حسابات مالية.</p>
+              ) : (
+                <>
+                  {canSeePrices && (
+                    <button
+                      onClick={() => setLedgerBooking(detailBooking)}
+                      className="btn-accent h-11 w-full sm:flex-1 text-sm"
+                    >
+                      <Wallet size={16} />
+                      <span>تسجيل دفعة</span>
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button
+                      onClick={() => {
+                        const bookingToEdit = detailBooking;
+                        closeDetails();
+                        openBookingForm(bookingToEdit);
+                      }}
+                      className="btn-primary h-11 w-full sm:w-auto px-5 text-sm"
+                    >
+                      تعديل الحجز
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>

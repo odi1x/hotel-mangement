@@ -86,6 +86,9 @@ model User {
   partners              Partner[]
   settlements           Settlement[]
   settlementPayments    SettlementPayment[]
+  calendarConnections   CalendarConnection[]
+  calendarEvents        CalendarEvent[]
+  calendarConflicts     CalendarConflict[]
 }
 
 model License {
@@ -124,6 +127,10 @@ model Apartment {
 
   licenseId     String?
 
+  // Public, revocable iCal export. The token never identifies a guest; the
+  // feed contains busy dates only and can be rotated from Settings.
+  calendarExportToken String? @unique
+
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
   bookings           Booking[]
@@ -131,6 +138,9 @@ model Apartment {
   pricingRules       PricingRule[]
   expenses           Expense[]
   cleaningTasks      CleaningTask[]
+  calendarConnections CalendarConnection[]
+  calendarEvents       CalendarEvent[]
+  calendarConflicts    CalendarConflict[]
 
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   license       License?  @relation(fields: [licenseId], references: [id], onDelete: SetNull)
@@ -164,6 +174,96 @@ model Booking {
 
   @@index([userId, startDate])
   @@index([apartmentId, startDate, endDate])
+}
+
+/// One inbound iCal URL from a platform (Airbnb, Booking.com, etc.) for a
+/// single apartment. Events are stored separately from Booking so sparse
+/// external feeds can never invent guests, prices, payments, or revenue.
+model CalendarConnection {
+  id            String    @id @default(uuid())
+  userId        String
+  apartmentId   String
+  platform      String
+  importUrl     String
+  importUrlHash String
+  enabled       Boolean   @default(true)
+  lastSyncAt    DateTime?
+  syncLeaseToken String?
+  syncLeaseUntil DateTime?
+  lastSuccessAt DateTime?
+  lastError     String?
+  errorCount    Int       @default(0)
+  lastResult    Json?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apartment     Apartment       @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
+  events        CalendarEvent[]
+  conflicts     CalendarConflict[]
+
+  @@unique([apartmentId, importUrlHash])
+  @@index([userId, apartmentId])
+  @@index([enabled])
+}
+
+/// The latest state of one VEVENT, keyed by the platform's stable UID.
+/// `missingCount` protects availability: a feed failure never cancels a
+/// block, and a genuinely removed event is cancelled only after two
+/// successful snapshots without it.
+model CalendarEvent {
+  id            String    @id @default(uuid())
+  userId        String
+  apartmentId   String
+  connectionId  String
+  externalUid   String
+  summary       String?
+  description   String?
+  startDate     DateTime
+  endDate       DateTime
+  status        String    @default("active") // active | cancelled
+  missingCount  Int       @default(0)
+  lastSeenAt    DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apartment     Apartment          @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
+  connection    CalendarConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  conflicts     CalendarConflict[]
+
+  @@unique([connectionId, externalUid])
+  @@index([userId, apartmentId, status, startDate, endDate])
+  @@index([connectionId, status])
+}
+
+/// An overlap between an imported event and another booking/event. Dates
+/// stay blocked while the conflict is reviewed; acknowledging one never
+/// deletes either reservation and never opens the calendar.
+model CalendarConflict {
+  id            String    @id @default(uuid())
+  dedupeKey     String    @unique
+  userId        String
+  apartmentId   String
+  connectionId  String
+  eventId       String
+  blockerType   String    // booking | event
+  blockerId     String
+  startDate     DateTime
+  endDate       DateTime
+  message       String
+  status        String    @default("open") // open | acknowledged | resolved
+  resolvedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apartment     Apartment          @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
+  connection    CalendarConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  event         CalendarEvent      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, createdAt])
+  @@index([eventId, status])
 }
 
 model Payment {
