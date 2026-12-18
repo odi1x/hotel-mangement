@@ -115,7 +115,7 @@ export const DataProvider = ({ children }) => {
 
   const fetchCalendarEvents = async ({ force = false } = {}) => {
     if (force) fetchCache.delete('calendar-events');
-    await fetchWithTTL(`${API_BASE_URL}/calendar?action=events`, setCalendarEvents, 'calendar-events');
+    await fetchWithTTL(`${API_BASE_URL}/apartments?action=calendar-events`, setCalendarEvents, 'calendar-events');
   };
 
   const fetchMaintenance = async () => {

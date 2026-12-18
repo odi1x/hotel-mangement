@@ -52,13 +52,13 @@ export default function CalendarSyncSettings() {
     .sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
   const token = exportTokens[apartmentId];
   const exportUrl = token && typeof window !== 'undefined'
-    ? `${window.location.origin}/api/calendar?token=${encodeURIComponent(token)}`
+    ? `${window.location.origin}/api/apartments?action=calendar-export&token=${encodeURIComponent(token)}`
     : '';
 
   const load = useCallback(async () => {
     setLoadError('');
     try {
-      const response = await axios.get('/api/calendar');
+      const response = await axios.get('/api/apartments?action=calendar');
       setConnections(response.data.connections || []);
       setConflicts(response.data.conflicts || []);
       setEvents(response.data.events || []);
@@ -87,7 +87,7 @@ export default function CalendarSyncSettings() {
   const runSync = async (id) => {
     setSyncingId(id);
     try {
-      const response = await axios.post('/api/calendar', { action: 'sync', id });
+      const response = await axios.post('/api/apartments?action=calendar', { action: 'sync', id });
       const result = response.data.result || {};
       toast.success(`تمت المزامنة: ${result.created || 0} جديد، ${result.updated || 0} تعديل، ${result.cancelled || 0} إلغاء`);
       if ((result.conflicts || 0) > 0) toast.error(`تم العثور على ${result.conflicts} تعارض؛ التواريخ بقيت مغلقة للمراجعة`);
@@ -106,7 +106,7 @@ export default function CalendarSyncSettings() {
     if (!form.platform.trim() || !form.importUrl.trim()) return toast.error('أدخل اسم المنصة ورابط التقويم');
     setAdding(true);
     try {
-      const response = await axios.post('/api/calendar', {
+      const response = await axios.post('/api/apartments?action=calendar', {
         apartmentId,
         platform: form.platform.trim(),
         importUrl: form.importUrl.trim(),
@@ -125,7 +125,7 @@ export default function CalendarSyncSettings() {
 
   const toggleConnection = async (connection) => {
     try {
-      await axios.put('/api/calendar', { id: connection.id, enabled: !connection.enabled });
+      await axios.put('/api/apartments?action=calendar', { id: connection.id, enabled: !connection.enabled });
       toast.success(connection.enabled ? 'توقفت التحديثات؛ الأحداث الحالية بقيت محفوظة' : 'تم تفعيل الاتصال');
       await load();
     } catch (error) {
@@ -137,7 +137,7 @@ export default function CalendarSyncSettings() {
     const message = `حذف اتصال ${connection.platform} سيحذف أيضاً الأحداث المستوردة منه لهذه الوحدة، وقد يفتح تواريخها. هل تريد المتابعة؟`;
     if (!window.confirm(message)) return;
     try {
-      await axios.delete('/api/calendar', { params: { id: connection.id } });
+      await axios.delete('/api/apartments?action=calendar', { params: { id: connection.id } });
       toast.success('تم حذف الاتصال وأحداثه');
       await fetchCalendarEvents({ force: true });
       await load();
@@ -155,7 +155,7 @@ export default function CalendarSyncSettings() {
     event.preventDefault();
     setEditBusy(true);
     try {
-      await axios.put('/api/calendar', { id: editingId, ...editForm });
+      await axios.put('/api/apartments?action=calendar', { id: editingId, ...editForm });
       setEditingId(null);
       toast.success('تم حفظ الاتصال؛ شغّل المزامنة للتحقق من الرابط');
       await load();
@@ -170,7 +170,7 @@ export default function CalendarSyncSettings() {
     if (rotate && !window.confirm('إنشاء رابط جديد سيوقف الرابط القديم. حدّث الاشتراك في كل المنصات بعد نسخه. هل تريد المتابعة؟')) return null;
     setExportBusy(true);
     try {
-      const response = await axios.post('/api/calendar', { action: 'export-token', apartmentId, rotate });
+      const response = await axios.post('/api/apartments?action=calendar', { action: 'export-token', apartmentId, rotate });
       setExportTokens((previous) => ({ ...previous, [apartmentId]: response.data.token }));
       return response.data.token;
     } catch (error) {
@@ -185,13 +185,13 @@ export default function CalendarSyncSettings() {
     let currentToken = token;
     if (!currentToken) currentToken = await getExportToken(false);
     if (!currentToken) return;
-    const url = `${window.location.origin}/api/calendar?token=${encodeURIComponent(currentToken)}`;
+    const url = `${window.location.origin}/api/apartments?action=calendar-export&token=${encodeURIComponent(currentToken)}`;
     await copyText(url, 'تم نسخ رابط تقويم الوحدة');
   };
 
   const acknowledgeConflict = async (conflictId) => {
     try {
-      await axios.post('/api/calendar', { action: 'resolve-conflict', conflictId });
+      await axios.post('/api/apartments?action=calendar', { action: 'resolve-conflict', conflictId });
       setConflicts((previous) => previous.filter((item) => item.id !== conflictId));
       toast.success('تمت المراجعة؛ لم تتغير أي تواريخ');
     } catch (error) {

@@ -3,6 +3,9 @@ import prisma from '../../prisma.js';
 import { notify } from '../../notify.js';
 import { calculateGrossRevenue, calculateExpenses, computePartnerCompensation } from '../admin-resources.js';
 import { runArrivalDepartureReminders, dayStartRiyadh, shiftDays } from '../../daily-reminders.js';
+import { syncAllCalendarConnections } from '../../server/calendar/calendar-sync.js';
+
+export const config = { maxDuration: 60 };
 
 function pruneOldNotifications() {
   const cutoff = new Date(Date.now() - 30 * 86400000);
@@ -172,7 +175,7 @@ async function generateMonthlyPartnerSettlements(today) {
 
       const { gross } = await calculateGrossRevenue(owner.id, aptIds, prevMonthStart, prevMonthEnd);
       const { total: expenses } = await calculateExpenses(owner.id, aptIds, prevMonthStart, prevMonthEnd);
-      const { amount, formulaLabel, basis } = computePartnerCompensation(partner, gross, expenses);
+      const { amount, basis } = computePartnerCompensation(partner, gross, expenses);
 
       const settlement = await prisma.settlement.create({
         data: {
@@ -225,6 +228,18 @@ export default async function handler(req, res) {
   }
   if (authHeader !== `Bearer ${secret}`) {
     return res.status(401).json({ message: 'Unauthorized cron request' });
+  }
+
+  // A dedicated calendar-only action lets a free external scheduler call the
+  // existing daily function every 15 minutes without adding another function.
+  if (req.query.action === 'calendar') {
+    try {
+      const result = await syncAllCalendarConnections();
+      return res.status(200).json({ message: 'Calendar synchronization completed', ...result });
+    } catch (error) {
+      console.error('Calendar cron failed:', error);
+      return res.status(500).json({ message: 'Calendar synchronization failed' });
+    }
   }
 
   const failures = [];
@@ -338,6 +353,7 @@ export default async function handler(req, res) {
     const staleMaint = await run('maintenance-stale', () => staleMaintenanceDigest(ownerIds));
     const staleRequests = await run('requests-stale', () => staleRequestsDigest(ownerIds));
     const pruned = await run('prune', () => pruneOldNotifications());
+    const calendarSync = await run('calendar-sync', () => syncAllCalendarConnections());
 
     return res.status(200).json({
       message: 'Daily cron executed successfully',
@@ -364,6 +380,7 @@ export default async function handler(req, res) {
         prunedNotifications: pruned?.count ?? 0,
       },
       partnerSettlements,
+      calendarSync,
       failures,
     });
   } catch (error) {

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { assertPublicCalendarUrl, buildICalendar, parseICalendar } from '../api/lib/ical.js';
-import { planCalendarSync } from '../api/lib/calendar-plan.js';
-import { downloadCalendar } from '../api/lib/calendar-sync.js';
+import { assertPublicCalendarUrl, buildICalendar, parseICalendar } from '../server/calendar/ical.js';
+import { planCalendarSync } from '../server/calendar/calendar-plan.js';
+import { downloadCalendar } from '../server/calendar/calendar-sync.js';
 
 const day = (value) => new Date(`${value}T12:00:00.000Z`);
 const imported = (uid, start, end, extra = {}) => ({

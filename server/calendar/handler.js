@@ -1,11 +1,9 @@
 /* global process */
 import { createHash, randomBytes } from 'node:crypto';
-import prisma from '../prisma.js';
-import { cors, verifyToken } from '../utils.js';
-import { assertPublicCalendarUrl } from './lib/ical.js';
-import { buildApartmentICalendar, syncCalendarConnection } from './lib/calendar-sync.js';
-
-export const config = { maxDuration: 30 };
+import prisma from '../../prisma.js';
+import { cors, verifyToken } from '../../utils.js';
+import { assertPublicCalendarUrl } from './ical.js';
+import { buildApartmentICalendar, syncCalendarConnection } from './calendar-sync.js';
 
 const allowLocalUrls = () => process.env.ALLOW_LOCAL_CALENDAR_URLS === 'true';
 const calendarUrlHash = (url) => createHash('sha256').update(url).digest('hex');
@@ -39,7 +37,7 @@ export default async function handler(req, res) {
   // Public, revocable iCal export. No authentication header is needed because
   // platforms subscribe with this secret URL; no guest or financial fields
   // are included in the generated feed.
-  if (req.method === 'GET' && req.query.token) {
+  if (req.method === 'GET' && req.query.action === 'calendar-export' && req.query.token) {
     try {
       const apartment = await prisma.apartment.findFirst({
         where: { calendarExportToken: String(req.query.token) },
@@ -62,7 +60,7 @@ export default async function handler(req, res) {
   const targetUserId = user.adminId || user.userId;
 
   try {
-    if (req.method === 'GET' && req.query.action === 'events') {
+    if (req.method === 'GET' && req.query.action === 'calendar-events') {
       return res.status(200).json(await tenantCalendarEvents(targetUserId));
     }
 
