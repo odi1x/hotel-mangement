@@ -269,7 +269,7 @@ export default function CalendarSyncSettings() {
 
             <form onSubmit={addConnection} className="grid grid-cols-1 md:grid-cols-[160px_minmax(0,1fr)_auto] gap-2 mb-5">
               <input list="calendar-platforms" value={form.platform} onChange={(event) => setForm({ ...form, platform: event.target.value })} className="input-field" placeholder="المنصة" aria-label="اسم المنصة" />
-              <datalist id="calendar-platforms"><option value="Airbnb" /><option value="Booking.com" /><option value="Vrbo" /><option value="Agoda" /><option value="Expedia" /></datalist>
+              <datalist id="calendar-platforms"><option value="Airbnb" /><option value="Booking.com" /><option value="Vrbo" /><option value="Agoda" /><option value="Expedia" /><option value="Gathern" /></datalist>
               <input type="url" dir="ltr" value={form.importUrl} onChange={(event) => setForm({ ...form, importUrl: event.target.value })} className="input-field text-xs" placeholder="https://.../calendar.ics" aria-label="رابط iCal من المنصة" required />
               <button type="submit" disabled={adding || syncingId !== null} className="btn-primary h-11 px-4">
                 {adding ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} إضافة ومزامنة

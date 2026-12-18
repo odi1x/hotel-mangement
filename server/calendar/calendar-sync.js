@@ -215,6 +215,12 @@ export async function syncCalendarConnection(connectionId, options = {}) {
       initialSkipped: parsed.skipped,
     });
 
+    const conflictsByUid = new Map();
+    for (const conflict of plan.conflicts) {
+      if (!conflictsByUid.has(conflict.uid)) conflictsByUid.set(conflict.uid, []);
+      conflictsByUid.get(conflict.uid).push(conflict);
+    }
+
     const newConflictNotifications = [];
     await prisma.$transaction(async (tx) => {
       const savedByUid = new Map();
@@ -243,7 +249,7 @@ export async function syncCalendarConnection(connectionId, options = {}) {
       }
 
       for (const [uid, event] of savedByUid) {
-        const desired = plan.conflicts.filter((conflict) => conflict.uid === uid);
+        const desired = conflictsByUid.get(uid) || [];
         const desiredKeys = desired.map((conflict) => `${event.id}:${conflict.blockerType}:${conflict.blockerId}`);
         await tx.calendarConflict.updateMany({
           where: {
@@ -312,6 +318,12 @@ export async function syncCalendarConnection(connectionId, options = {}) {
         error.code = 'SYNC_LOST';
         throw error;
       }
+    }, {
+      // Prisma defaults interactive transactions to 5 seconds. A feed with
+      // many events/conflicts can exceed that on remote Postgres, after
+      // which Prisma rejects later queries with "Transaction not found".
+      timeout: 30000,
+      maxWait: 10000,
     });
 
     for (const conflict of newConflictNotifications) {
