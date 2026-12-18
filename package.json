@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "prisma db push --accept-data-loss && vite build",
+    "build": "prisma generate --no-hints && vite build",
     "postinstall": "prisma generate",
     "lint": "eslint .",
     "test:calendar": "node --test tests/calendar-sync.test.js tests/calendar-routes.test.js",
