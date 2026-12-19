@@ -32,6 +32,7 @@ export const DataProvider = ({ children }) => {
   const [apartments, setApartments] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [calendarEvents, setCalendarEvents] = useState([]);
+  const [availabilityBlocks, setAvailabilityBlocks] = useState([]);
   const [licenses, setLicenses] = useState([]);
   const [maintenanceIssues, setMaintenanceIssues] = useState([]);
   const [pricingRules, setPricingRules] = useState([]);
@@ -116,6 +117,23 @@ export const DataProvider = ({ children }) => {
   const fetchCalendarEvents = async ({ force = false } = {}) => {
     if (force) fetchCache.delete('calendar-events');
     await fetchWithTTL(`${API_BASE_URL}/apartments?action=calendar-events`, setCalendarEvents, 'calendar-events');
+  };
+
+  const fetchAvailabilityBlocks = async ({ force = false } = {}) => {
+    if (force) fetchCache.delete('calendar-blocks');
+    await fetchWithTTL(`${API_BASE_URL}/apartments?action=calendar-blocks`, setAvailabilityBlocks, 'calendar-blocks');
+  };
+
+  // Manual date blocks: availability-only closures (no guest, no money).
+  const addAvailabilityBlock = async (blockData) => {
+    const res = await axios.post(`${API_BASE_URL}/apartments?action=calendar`, { action: 'create-block', ...blockData });
+    setAvailabilityBlocks((prev) => [...prev, res.data]);
+    return res.data;
+  };
+
+  const deleteAvailabilityBlock = async (id) => {
+    await axios.delete(`${API_BASE_URL}/apartments?action=calendar-blocks`, { params: { id } });
+    setAvailabilityBlocks((prev) => prev.filter((block) => block.id !== id));
   };
 
   const fetchMaintenance = async () => {
@@ -423,6 +441,7 @@ export const DataProvider = ({ children }) => {
       fetchApartments(),
       fetchBookings(), // full history for Balances/Excel export
       fetchCalendarEvents(),
+      fetchAvailabilityBlocks(),
       fetchLicenses(),
       // Permission-gated data
       ...(shouldFetchMaintenance ? [fetchMaintenance()] : []),
@@ -652,6 +671,10 @@ export const DataProvider = ({ children }) => {
       bookings,
       calendarEvents,
       fetchCalendarEvents,
+      availabilityBlocks,
+      fetchAvailabilityBlocks,
+      addAvailabilityBlock,
+      deleteAvailabilityBlock,
       analytics,
       analyticsFilter,
       setAnalyticsFilter,

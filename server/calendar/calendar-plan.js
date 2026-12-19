@@ -125,7 +125,9 @@ export function planCalendarSync({
 
     for (const blocker of ownAndExternal) {
       if (!rangesOverlap(event.startDate, event.endDate, blocker.startDate, blocker.endDate)) continue;
-      const blockerType = blocker.kind === 'booking' ? 'booking' : 'event';
+      const blockerType = blocker.kind === 'booking' ? 'booking'
+        : blocker.kind === 'block' ? 'block'
+        : 'event';
       const key = `${operation.uid}|${blockerType}|${blocker.id}`;
       if (conflictKeys.has(key)) continue;
       conflictKeys.add(key);

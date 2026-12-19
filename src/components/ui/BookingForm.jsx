@@ -10,7 +10,7 @@ import toast from 'react-hot-toast';
 import SegmentedControl from './SegmentedControl';
 
 export default function BookingForm({ onClose, initialData }) {
-  const { apartments, bookings, addBooking, updateBooking, pricingRules, maintenanceIssues } = useData();
+  const { apartments, bookings, addBooking, updateBooking, pricingRules, maintenanceIssues, fetchCalendarEvents } = useData();
   const { user } = useAuth();
 
   const [bookingSources, setBookingSources] = useState(['زيارة مباشرة', 'Booking.com', 'Airbnb']);
@@ -53,6 +53,11 @@ export default function BookingForm({ onClose, initialData }) {
     customerRequest: initialData?.customerRequest || '',
     status: initialData?.status || undefined
   });
+
+  // Conversion flow: an external calendar event turned into a real booking.
+  // The API links the source event to the new booking (matchedBookingId), so
+  // the stay is never rendered, exported, or synced twice afterwards.
+  const [calendarEventId] = useState(initialData?.calendarEventId || null);
 
   // Track whether the user manually edited pricePerNight — if so, we stop
   // auto-overwriting it from the rules (they're overriding on purpose).
@@ -270,9 +275,13 @@ export default function BookingForm({ onClose, initialData }) {
       if (formData.id) {
         await updateBooking({ ...payload, status: formData.status === 'pending' ? 'active' : formData.status });
       } else {
+        if (calendarEventId) payload.calendarEventId = calendarEventId;
         await addBooking(payload);
+        // The source event is now matched to this booking — refresh the
+        // external list so the duplicate disappears immediately.
+        if (calendarEventId) await fetchCalendarEvents({ force: true });
       }
-      toast.success('تم الحفظ بنجاح');
+      toast.success(calendarEventId ? 'تم تحويل الحدث الخارجي إلى حجز' : 'تم الحفظ بنجاح');
       onClose();
     } catch (err) {
       setError(err.response?.data?.message || 'حدث خطأ أثناء الحجز');
@@ -291,7 +300,7 @@ export default function BookingForm({ onClose, initialData }) {
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-accent-soft text-accent flex items-center justify-center"><Calendar size={20} /></div>
             <div>
-              <h2 className="text-xl font-semibold tracking-tight text-ink dark:text-white leading-none mb-1">{formData.id ? 'تعديل الحجز' : 'حجز جديد'}</h2>
+              <h2 className="text-xl font-semibold tracking-tight text-ink dark:text-white leading-none mb-1">{formData.id ? 'تعديل الحجز' : calendarEventId ? 'تحويل حجز خارجي إلى حجز' : 'حجز جديد'}</h2>
               <p className="text-xs text-muted dark:text-body-dark">أدخل التفاصيل لإعداد عقد الإيجار.</p>
             </div>
           </div>
@@ -523,7 +532,9 @@ export default function BookingForm({ onClose, initialData }) {
                 <div>
                   <label className={eyebrow}>مصدر الوصول</label>
                   <select className="input-field" value={formData.source} onChange={(e) => setFormData({ ...formData, source: e.target.value })}>
-                    {bookingSources.map(s => <option key={s} value={s}>{s}</option>)}
+                    {/* Conversions carry the platform name as source; keep it
+                        selectable even when it is not in the tenant's list. */}
+                    {(bookingSources.includes(formData.source) ? bookingSources : [formData.source, ...bookingSources]).map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </div>
               </div>

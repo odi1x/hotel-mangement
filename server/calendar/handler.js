@@ -28,6 +28,7 @@ async function tenantCalendarEvents(userId) {
     endDate: event.endDate,
     status: event.status,
     lastSeenAt: event.lastSeenAt,
+    matchedBookingId: event.matchedBookingId || null,
   }));
 }
 
@@ -62,6 +63,17 @@ export default async function handler(req, res) {
   try {
     if (req.method === 'GET' && req.query.action === 'calendar-events') {
       return res.status(200).json(await tenantCalendarEvents(targetUserId));
+    }
+
+    // Manual availability blocks are read by every signed-in user (the
+    // availability grids need them); creating/removing them stays owner-only.
+    if (req.method === 'GET' && req.query.action === 'calendar-blocks') {
+      const blocks = await prisma.availabilityBlock.findMany({
+        where: { userId: targetUserId, endDate: { gte: new Date(Date.now() - 400 * 86400000) } },
+        orderBy: { startDate: 'asc' },
+        take: 1000,
+      });
+      return res.status(200).json(blocks);
     }
 
     // Connection credentials and synchronization controls are owner-only.
@@ -146,6 +158,111 @@ export default async function handler(req, res) {
         return res.status(200).json(updated);
       }
 
+      // Explicit "this imported event is the same stay as that booking".
+      // The link survives later syncs; the event stays for source tracking
+      // but stops rendering, exporting, and conflicting separately.
+      if (body.action === 'match-event') {
+        const { eventId, bookingId } = body;
+        if (!eventId) return res.status(400).json({ message: 'الحدث مطلوب' });
+        const event = await prisma.calendarEvent.findFirst({
+          where: { id: eventId, userId: targetUserId },
+          select: { id: true, apartmentId: true },
+        });
+        if (!event) return res.status(404).json({ message: 'الحدث غير موجود' });
+
+        if (!bookingId) {
+          const updated = await prisma.calendarEvent.update({
+            where: { id: event.id },
+            data: { matchedBookingId: null },
+          });
+          return res.status(200).json(updated);
+        }
+
+        const booking = await prisma.booking.findFirst({
+          where: { id: bookingId, userId: targetUserId, apartmentId: event.apartmentId },
+          select: { id: true },
+        });
+        if (!booking) return res.status(404).json({ message: 'الحجز غير موجود لهذه الوحدة' });
+
+        const [updated] = await prisma.$transaction([
+          prisma.calendarEvent.update({
+            where: { id: event.id },
+            data: { matchedBookingId: booking.id },
+          }),
+          prisma.calendarConflict.updateMany({
+            where: {
+              eventId: event.id,
+              status: { in: ['open', 'acknowledged'] },
+              blockerType: 'booking',
+              blockerId: booking.id,
+            },
+            data: { status: 'resolved', resolvedAt: new Date() },
+          }),
+        ]);
+        return res.status(200).json(updated);
+      }
+
+      // Manual availability block: closes dates everywhere (grids, exports,
+      // public link, new bookings) without touching guests or money.
+      if (body.action === 'create-block') {
+        const { apartmentId, startDate, endDate, reason } = body;
+        if (!apartmentId || !startDate || !endDate) {
+          return res.status(400).json({ message: 'الوحدة وتاريخا الوصول والمغادرة مطلوبة' });
+        }
+        const startStr = String(startDate).split('T')[0];
+        const endStr = String(endDate).split('T')[0];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startStr) || !/^\d{4}-\d{2}-\d{2}$/.test(endStr)) {
+          return res.status(400).json({ message: 'صيغة التاريخ غير صحيحة' });
+        }
+        const start = new Date(`${startStr}T12:00:00.000Z`);
+        const end = new Date(`${endStr}T12:00:00.000Z`);
+        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+          return res.status(400).json({ message: 'تاريخ المغادرة يجب أن يكون بعد تاريخ الوصول' });
+        }
+        const apartment = await prisma.apartment.findFirst({
+          where: { id: apartmentId, userId: targetUserId },
+          select: { id: true },
+        });
+        if (!apartment) return res.status(404).json({ message: 'الوحدة غير موجودة' });
+
+        const queryStart = new Date(`${startStr}T23:59:59.999Z`);
+        const queryEnd = new Date(`${endStr}T00:00:00.000Z`);
+        const [bookingOverlap, eventOverlap, blockOverlap] = await Promise.all([
+          prisma.booking.count({
+            where: {
+              apartmentId,
+              status: { notIn: ['checked_out_early', 'cancelled'] },
+              AND: [{ startDate: { lt: queryEnd } }, { endDate: { gt: queryStart } }],
+            },
+          }),
+          prisma.calendarEvent.count({
+            where: {
+              apartmentId,
+              status: 'active',
+              matchedBookingId: null,
+              AND: [{ startDate: { lt: queryEnd } }, { endDate: { gt: queryStart } }],
+            },
+          }),
+          prisma.availabilityBlock.count({
+            where: { apartmentId, AND: [{ startDate: { lt: queryEnd } }, { endDate: { gt: queryStart } }] },
+          }),
+        ]);
+        if (bookingOverlap + eventOverlap + blockOverlap > 0) {
+          return res.status(409).json({ message: 'هذه الفترة متداخلة مع حجز أو حدث أو حظر قائم' });
+        }
+
+        const block = await prisma.availabilityBlock.create({
+          data: {
+            userId: targetUserId,
+            apartmentId,
+            startDate: start,
+            endDate: end,
+            reason: reason ? String(reason).trim().slice(0, 300) || null : null,
+          },
+        });
+        return res.status(201).json(block);
+      }
+
       const { apartmentId, importUrl, enabled = true } = body;
       const platform = String(body.platform || '').trim().slice(0, 80);
       if (!apartmentId || !platform || !importUrl) {
@@ -213,6 +330,16 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'DELETE') {
+      if (req.query.action === 'calendar-blocks') {
+        const block = await prisma.availabilityBlock.findFirst({
+          where: { id: req.query.id, userId: targetUserId },
+          select: { id: true },
+        });
+        if (!block) return res.status(404).json({ message: 'الحظر غير موجود' });
+        await prisma.availabilityBlock.delete({ where: { id: block.id } });
+        return res.status(204).end();
+      }
+
       const existing = await prisma.calendarConnection.findFirst({
         where: { id: req.query.id, userId: targetUserId },
         select: { id: true },

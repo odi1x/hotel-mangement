@@ -127,8 +127,13 @@ export async function downloadCalendar(importUrl, {
 }
 
 function conflictMessage(platform, conflict) {
-  const label = conflict.blockerLabel || (conflict.blockerType === 'booking' ? 'حجز يدوي' : 'حجز خارجي آخر');
-  return `تعارض في ${platform}: ${conflict.blockerType === 'booking' ? 'الحجز المستورد يتقاطع مع' : 'الحدث يتقاطع مع'} ${label}. التواريخ ما زالت مغلقة للمراجعة.`;
+  const label = conflict.blockerLabel || (
+    conflict.blockerType === 'booking' ? 'حجز يدوي'
+      : conflict.blockerType === 'block' ? 'حظر يدوي'
+      : 'حجز خارجي آخر'
+  );
+  const verb = conflict.blockerType === 'event' ? 'الحدث يتقاطع مع' : 'الحجز المستورد يتقاطع مع';
+  return `تعارض في ${platform}: ${verb} ${label}. التواريخ ما زالت مغلقة للمراجعة.`;
 }
 
 /** Synchronize one feed. Existing events are untouched on any fetch/parse error. */
@@ -178,7 +183,7 @@ export async function syncCalendarConnection(connectionId, options = {}) {
       throw error;
     }
 
-    const [existingEvents, bookings, otherEvents] = await Promise.all([
+    const [existingEvents, bookings, otherEvents, manualBlocks] = await Promise.all([
       prisma.calendarEvent.findMany({ where: { connectionId } }),
       prisma.booking.findMany({
         where: { apartmentId: connection.apartmentId, status: { notIn: NON_BLOCKING_BOOKING_STATUSES } },
@@ -188,22 +193,42 @@ export async function syncCalendarConnection(connectionId, options = {}) {
         where: { apartmentId: connection.apartmentId, connectionId: { not: connectionId }, status: 'active' },
         include: { connection: { select: { platform: true } } },
       }),
+      prisma.availabilityBlock.findMany({
+        where: { apartmentId: connection.apartmentId, endDate: { gte: now } },
+        select: { id: true, startDate: true, endDate: true, reason: true },
+      }),
     ]);
 
+    // A booking already linked to an event of THIS connection is represented
+    // by that event; counting it as a separate blocker would double-report
+    // the same stay as a conflict.
+    const matchedBookingIds = new Set(
+      existingEvents.filter((event) => event.matchedBookingId).map((event) => event.matchedBookingId)
+    );
+
     const externalBlockers = [
-      ...bookings.map((booking) => ({
-        id: booking.id,
-        kind: 'booking',
-        label: `${booking.source || 'حجز يدوي'} — ${booking.residentName || 'نزيل'}`,
-        startDate: booking.startDate,
-        endDate: booking.endDate,
-      })),
+      ...bookings
+        .filter((booking) => !matchedBookingIds.has(booking.id))
+        .map((booking) => ({
+          id: booking.id,
+          kind: 'booking',
+          label: `${booking.source || 'حجز يدوي'} — ${booking.residentName || 'نزيل'}`,
+          startDate: booking.startDate,
+          endDate: booking.endDate,
+        })),
       ...otherEvents.map((event) => ({
         id: event.id,
         kind: 'event',
         label: `${event.connection.platform}: ${event.summary || 'حجز خارجي'}`,
         startDate: event.startDate,
         endDate: event.endDate,
+      })),
+      ...manualBlocks.map((block) => ({
+        id: block.id,
+        kind: 'block',
+        label: block.reason ? `حظر يدوي — ${block.reason}` : 'حظر يدوي',
+        startDate: block.startDate,
+        endDate: block.endDate,
       })),
     ];
 
@@ -419,7 +444,7 @@ export async function buildApartmentICalendar(apartmentId, { now = new Date() } 
   if (!apartment) return null;
 
   const historyStart = new Date(now.getTime() - 400 * 86400000);
-  const [bookings, externalEvents] = await Promise.all([
+  const [bookings, externalEvents, manualBlocks] = await Promise.all([
     prisma.booking.findMany({
       where: {
         apartmentId,
@@ -428,9 +453,15 @@ export async function buildApartmentICalendar(apartmentId, { now = new Date() } 
       },
       select: { id: true, startDate: true, endDate: true },
     }),
+    // Events linked to a booking are excluded: the booking itself already
+    // exports those dates, and exporting both would duplicate the stay.
     prisma.calendarEvent.findMany({
-      where: { apartmentId, status: 'active', endDate: { gte: historyStart } },
+      where: { apartmentId, status: 'active', matchedBookingId: null, endDate: { gte: historyStart } },
       include: { connection: { select: { platform: true } } },
+    }),
+    prisma.availabilityBlock.findMany({
+      where: { apartmentId, endDate: { gte: historyStart } },
+      select: { id: true, startDate: true, endDate: true },
     }),
   ]);
 
@@ -446,6 +477,13 @@ export async function buildApartmentICalendar(apartmentId, { now = new Date() } 
       startDate: event.startDate,
       endDate: event.endDate,
       summary: `Reserved - ${event.connection.platform}`,
+    })),
+    // Manual blocks export as plain busy dates — no reason, no guest data.
+    ...manualBlocks.map((block) => ({
+      uid: `${OWN_CALENDAR_UID_PREFIX}block-${block.id}`,
+      startDate: block.startDate,
+      endDate: block.endDate,
+      summary: 'Reserved - Rent Flow',
     })),
   ].sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
 

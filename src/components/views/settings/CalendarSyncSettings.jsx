@@ -24,7 +24,7 @@ function platformDomain(url) {
 }
 
 export default function CalendarSyncSettings() {
-  const { apartments, fetchCalendarEvents } = useData();
+  const { apartments, bookings, fetchCalendarEvents } = useData();
   const [selectedId, setSelectedId] = useState('');
   const [connections, setConnections] = useState([]);
   const [conflicts, setConflicts] = useState([]);
@@ -39,6 +39,9 @@ export default function CalendarSyncSettings() {
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState(EMPTY_FORM);
   const [editBusy, setEditBusy] = useState(false);
+  // Per-conflict choice of the manual booking that matches the imported event.
+  const [linkChoice, setLinkChoice] = useState({});
+  const [linkingId, setLinkingId] = useState(null);
 
   const apartmentId = selectedId || apartments[0]?.id || '';
   const apartment = apartments.find((item) => item.id === apartmentId);
@@ -47,6 +50,10 @@ export default function CalendarSyncSettings() {
     [connections, apartmentId]
   );
   const apartmentConflicts = conflicts.filter((item) => item.apartmentId === apartmentId);
+  const apartmentBookings = useMemo(
+    () => bookings.filter((item) => item.apartmentId === apartmentId && !['cancelled', 'checked_out_early'].includes(item.status)),
+    [bookings, apartmentId]
+  );
   const apartmentEvents = events
     .filter((item) => item.apartmentId === apartmentId)
     .sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
@@ -199,6 +206,49 @@ export default function CalendarSyncSettings() {
     }
   };
 
+  // "This imported event is the same stay as that booking" — the link is
+  // stored on the event, so the duplicate disappears from the grids, the
+  // export feed, and future conflict detection. Nothing is deleted.
+  const matchEvent = async (conflict, bookingId) => {
+    if (!bookingId) return toast.error('اختر الحجز المطابق أولاً');
+    setLinkingId(conflict.id);
+    try {
+      await axios.post('/api/apartments?action=calendar', { action: 'match-event', eventId: conflict.event?.id, bookingId });
+      setConflicts((previous) => previous.filter((item) => item.id !== conflict.id));
+      setLinkChoice((previous) => {
+        const next = { ...previous };
+        delete next[conflict.id];
+        return next;
+      });
+      toast.success('تم ربط الحدث بالحجز؛ لن يظهر مرتين بعد المزامنة');
+      await fetchCalendarEvents({ force: true });
+      await load();
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'تعذر ربط الحدث بالحجز');
+    } finally {
+      setLinkingId(null);
+    }
+  };
+
+  const unmatchEvent = async (event) => {
+    try {
+      await axios.post('/api/apartments?action=calendar', { action: 'match-event', eventId: event.id, bookingId: null });
+      toast.success('تم فك الربط؛ سيظهر الحدث مجدداً في جدول التوفر');
+      await fetchCalendarEvents({ force: true });
+      await load();
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'تعذر فك الربط');
+    }
+  };
+
+  const conflictBookingOptions = (conflict) => {
+    if (apartmentBookings.some((item) => item.id === conflict.blockerId)) return apartmentBookings;
+    return [
+      { id: conflict.blockerId, residentName: 'الحجز المتعارض', startDate: conflict.startDate, endDate: conflict.endDate },
+      ...apartmentBookings,
+    ];
+  };
+
   if (loading) {
     return <div className="h-40 flex items-center justify-center text-muted"><Loader2 className="animate-spin" size={22} /></div>;
   }
@@ -324,7 +374,27 @@ export default function CalendarSyncSettings() {
                 {apartmentConflicts.map((conflict) => (
                   <div key={conflict.id} className="rounded-md bg-canvas dark:bg-surface-dark border border-hairline dark:border-hairline-dark p-3 flex flex-col md:flex-row md:items-center gap-3">
                     <div className="flex-1 min-w-0"><p className="text-sm font-semibold text-ink dark:text-white">{conflict.connection.platform} · {conflict.event.summary || 'حجز خارجي'}</p><p className="text-xs text-muted mt-1">{conflict.message}</p><p className="text-2xs text-muted mt-1">{formatDate(conflict.startDate)} — {formatDate(conflict.endDate)}</p></div>
-                    <button type="button" onClick={() => acknowledgeConflict(conflict.id)} className="btn-secondary h-9 px-3 text-xs shrink-0"><Check size={14} /> تمت المراجعة</button>
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      {conflict.blockerType === 'booking' && (
+                        <>
+                          <select
+                            className="input-field h-9 text-xs w-64"
+                            value={linkChoice[conflict.id] || conflict.blockerId}
+                            onChange={(event) => setLinkChoice((previous) => ({ ...previous, [conflict.id]: event.target.value }))}
+                            aria-label="اختر الحجز اليدوي المطابق للحدث المستورد"
+                          >
+                            {conflictBookingOptions(conflict).map((item) => (
+                              <option key={item.id} value={item.id}>{item.residentName} · {formatDate(item.startDate)} ← {formatDate(item.endDate)}</option>
+                            ))}
+                          </select>
+                          <button type="button" onClick={() => matchEvent(conflict, linkChoice[conflict.id] || conflict.blockerId)} disabled={linkingId === conflict.id} className="btn-primary h-9 px-3 text-xs shrink-0">
+                            {linkingId === conflict.id ? <Loader2 size={14} className="animate-spin" /> : <Link2 size={14} />}
+                            <span>نفس الحجز — اربط</span>
+                          </button>
+                        </>
+                      )}
+                      <button type="button" onClick={() => acknowledgeConflict(conflict.id)} className="btn-secondary h-9 px-3 text-xs shrink-0"><Check size={14} /> تمت المراجعة</button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -338,7 +408,14 @@ export default function CalendarSyncSettings() {
                 {apartmentEvents.slice(0, 12).map((event) => (
                   <div key={event.id} className="flex items-center justify-between gap-3 rounded-md bg-surface-card dark:bg-surface-dark-elevated px-3 py-2">
                     <div className="min-w-0"><p className="text-sm font-semibold text-ink dark:text-white truncate">{event.platform}: {event.summary || 'حجز خارجي'}</p><p className="text-2xs text-muted mt-0.5">{formatDate(event.startDate)} ← {formatDate(event.endDate)}</p></div>
-                    <span className="badge-pill text-2xs text-muted shrink-0">تواريخ فقط</span>
+                    {event.matchedBookingId ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="badge-pill text-2xs text-accent-strong">مرتبط بحجز</span>
+                        <button type="button" onClick={() => unmatchEvent(event)} className="text-2xs font-semibold link-accent">فك الربط</button>
+                      </div>
+                    ) : (
+                      <span className="badge-pill text-2xs text-muted shrink-0">تواريخ فقط</span>
+                    )}
                   </div>
                 ))}
                 {apartmentEvents.length > 12 && <p className="text-xs text-muted text-center">و{apartmentEvents.length - 12} أحداث أخرى ظاهرة في جدول التوفر</p>}

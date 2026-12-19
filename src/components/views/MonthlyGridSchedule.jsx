@@ -717,8 +717,8 @@ function UnitMonthCard({
           const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
 
           const nights = Math.max(1, seg.endDay - seg.startDay);
-          const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
-          const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices && !b.isCalendarExternal ? `${formatSAR(b.pricePerNight)} ر.س/ليلة · ` : ''}${statusTxt}`;
+          const statusTxt = b.isAvailabilityBlock ? 'محظور يدوياً' : isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
+          const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices && !b.isCalendarExternal && !b.isAvailabilityBlock ? `${formatSAR(b.pricePerNight)} ر.س/ليلة · ` : ''}${statusTxt}`;
 
           const lanes = data.rowLanes[seg.row - 2] || 1;
           // Every week row shares the same fourteen tracks, so a segment
@@ -760,12 +760,12 @@ function UnitMonthCard({
               onClick={() => onOpenBookingDetails(b)}
               className={`stay-pill z-[1] flex items-center gap-1 px-1.5 overflow-hidden text-right transition-[filter] hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
             >
-              {isCurrent && (
+              {isCurrent && !b.isAvailabilityBlock && (
                 <span className="w-1.5 h-1.5 rounded-full bg-white/90 shrink-0" />
               )}
               <span className="stay-pill-label flex items-center gap-1 min-w-0">
                 <span className="text-[10px] md:text-[11px] font-semibold truncate leading-none">{b.residentName}</span>
-                {canSeePrices && !b.isCalendarExternal && (
+                {canSeePrices && !b.isCalendarExternal && !b.isAvailabilityBlock && (
                   <span className="text-[9px] md:text-[10px] font-medium opacity-70 shrink-0 tabular-nums leading-none">
                     {formatSAR(b.pricePerNight)}
                   </span>

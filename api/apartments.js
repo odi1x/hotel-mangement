@@ -3,7 +3,7 @@ import { verifyToken, cors } from '../utils.js';
 import { completeActiveTasksForApartment } from './admin-resources.js';
 import calendarHandler from '../server/calendar/handler.js';
 
-const CALENDAR_ACTIONS = new Set(['calendar', 'calendar-events', 'calendar-export']);
+const CALENDAR_ACTIONS = new Set(['calendar', 'calendar-events', 'calendar-export', 'calendar-blocks']);
 export const config = { maxDuration: 60 };
 
 /**

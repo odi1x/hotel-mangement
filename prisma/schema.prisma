@@ -89,6 +89,7 @@ model User {
   calendarConnections   CalendarConnection[]
   calendarEvents        CalendarEvent[]
   calendarConflicts     CalendarConflict[]
+  availabilityBlocks    AvailabilityBlock[]
 }
 
 model License {
@@ -141,6 +142,7 @@ model Apartment {
   calendarConnections CalendarConnection[]
   calendarEvents       CalendarEvent[]
   calendarConflicts    CalendarConflict[]
+  availabilityBlocks   AvailabilityBlock[]
 
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   license       License?  @relation(fields: [licenseId], references: [id], onDelete: SetNull)
@@ -171,6 +173,7 @@ model Booking {
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   payments      Payment[]
   cleaningTasks CleaningTask[]
+  matchedCalendarEvents CalendarEvent[] @relation("CalendarEventMatchedBooking")
 
   @@index([userId, startDate])
   @@index([apartmentId, startDate, endDate])
@@ -227,6 +230,13 @@ model CalendarEvent {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
+  // Set when the operator confirms this imported event is the SAME stay as
+  // an existing manual booking (or converts it into one). The booking then
+  // supplies the dates; the event stays for source tracking but is excluded
+  // from availability rendering, exports, overlap checks, and conflicts.
+  matchedBookingId String?
+  matchedBooking   Booking?  @relation("CalendarEventMatchedBooking", fields: [matchedBookingId], references: [id], onDelete: SetNull)
+
   user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   apartment     Apartment          @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
   connection    CalendarConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
@@ -235,6 +245,27 @@ model CalendarEvent {
   @@unique([connectionId, externalUid])
   @@index([userId, apartmentId, status, startDate, endDate])
   @@index([connectionId, status])
+  @@index([matchedBookingId])
+}
+
+/// A date range the operator manually closed on a unit (maintenance, owner
+/// use, etc.). Availability-only: no guest, no payments, no revenue. Blocks
+/// are exported to subscribed platforms like any other busy date.
+model AvailabilityBlock {
+  id          String    @id @default(uuid())
+  userId      String
+  apartmentId String
+  startDate   DateTime
+  endDate     DateTime
+  reason      String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apartment Apartment @relation(fields: [apartmentId], references: [id], onDelete: Cascade)
+
+  @@index([userId, apartmentId, startDate, endDate])
+  @@index([apartmentId, endDate])
 }
 
 /// An overlap between an imported event and another booking/event. Dates

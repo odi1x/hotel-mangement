@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { assertPublicCalendarUrl, buildICalendar, parseICalendar } from '../server/calendar/ical.js';
 import { planCalendarSync } from '../server/calendar/calendar-plan.js';
 import { downloadCalendar } from '../server/calendar/calendar-sync.js';
+import { calendarEventToStay, extractReservationUrl, mergeCalendarStays } from '../src/lib/calendarEvents.js';
 
 const day = (value) => new Date(`${value}T12:00:00.000Z`);
 const imported = (uid, start, end, extra = {}) => ({
@@ -241,6 +242,63 @@ test('downloads a normal bounded calendar response', async () => {
   const fetchImpl = async () => new Response(text, { status: 200 });
   const downloaded = await downloadCalendar('https://example.com/feed.ics', { fetchImpl, allowLocal: true });
   assert.equal(downloaded, text);
+});
+
+test('extracts reservation links from event text and rejects unsafe protocols', () => {
+  assert.equal(
+    extractReservationUrl('Reserved. See https://www.airbnb.com/trips/123. for details'),
+    'https://www.airbnb.com/trips/123'
+  );
+  assert.equal(extractReservationUrl(null, 'https://booking.example/x'), 'https://booking.example/x');
+  assert.equal(extractReservationUrl('javascript:alert(1) https://ok.example/a'), 'https://ok.example/a');
+  assert.equal(extractReservationUrl('no links here'), '');
+  assert.equal(extractReservationUrl(undefined, ''), '');
+});
+
+test('external stays carry the reservation URL and matched-booking state', () => {
+  const stay = calendarEventToStay({
+    id: 'ev1',
+    apartmentId: 'apt1',
+    connectionId: 'conn1',
+    platform: 'Airbnb',
+    summary: 'Reserved',
+    description: 'Booking ref https://example.com/r/1',
+    startDate: day('2026-12-10'),
+    endDate: day('2026-12-15'),
+    status: 'active',
+    matchedBookingId: 'bk1',
+  });
+  assert.equal(stay.reservationUrl, 'https://example.com/r/1');
+  assert.equal(stay.matchedBookingId, 'bk1');
+  assert.equal(stay.isCalendarExternal, true);
+});
+
+test('merging skips matched events and includes manual blocks', () => {
+  const booking = { id: 'bk1', apartmentId: 'apt1', startDate: day('2026-12-10'), endDate: day('2026-12-15') };
+  const matched = { id: 'ev1', apartmentId: 'apt1', status: 'active', matchedBookingId: 'bk1', startDate: day('2026-12-10'), endDate: day('2026-12-15') };
+  const unmatched = { id: 'ev2', apartmentId: 'apt1', status: 'active', startDate: day('2026-12-20'), endDate: day('2026-12-22') };
+  const block = { id: 'bl1', apartmentId: 'apt1', startDate: day('2026-12-25'), endDate: day('2026-12-28'), reason: 'صيانة' };
+
+  const merged = mergeCalendarStays([booking], [matched, unmatched], [block]);
+  assert.equal(merged.length, 3);
+  assert.ok(merged.some((stay) => stay.id === 'block-bl1' && stay.isAvailabilityBlock));
+  assert.ok(!merged.some((stay) => stay.id === 'calendar-ev1'));
+  assert.ok(merged.some((stay) => stay.id === 'calendar-ev2'));
+
+  // Backwards-compatible: blocks argument is optional.
+  assert.equal(mergeCalendarStays([booking], [unmatched]).length, 2);
+});
+
+test('manual blocks conflict with imported events as block blockers', () => {
+  const block = { id: 'block-1', kind: 'block', label: 'حظر يدوي — صيانة', startDate: day('2026-12-12'), endDate: day('2026-12-20') };
+  const plan = planCalendarSync({
+    incoming: [imported('airbnb-9', '2026-12-10', '2026-12-15')],
+    existingEvents: [],
+    externalBlockers: [block],
+  });
+  assert.equal(plan.conflicts.length, 1);
+  assert.equal(plan.conflicts[0].blockerType, 'block');
+  assert.equal(plan.conflicts[0].blockerId, 'block-1');
 });
 
 test('uses the validated IP for the actual socket connection', async () => {
