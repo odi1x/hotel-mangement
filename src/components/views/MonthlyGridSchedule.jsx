@@ -714,7 +714,7 @@ function UnitMonthCard({
           // The state of the stay, not the colour of its room: black for
           // the ones still to come, grey for the ones that are over, and
           // the accent for the room somebody is in right now.
-          const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
+          const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, blocked: b.isAvailabilityBlock, darkMode });
 
           const nights = Math.max(1, seg.endDay - seg.startDay);
           const statusTxt = b.isAvailabilityBlock ? 'محظور يدوياً' : isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
@@ -741,6 +741,10 @@ function UnitMonthCard({
                 border: isPending
                   ? `1px dashed ${darkMode ? '#4a463f' : '#d6d3d1'}`
                   : `1px solid ${tone.bd}`,
+                ...(b.isAvailabilityBlock ? {
+                  backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 2px, ${darkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)'} 2px, ${darkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)'} 4px)`,
+                  backgroundSize: '6px 6px',
+                } : {}),
                 // The rounded cap is the whole sign of noon: the stay
                 // begins in the middle of its first day (the afternoon
                 // half — the left one, because the calendar runs right to

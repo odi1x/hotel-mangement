@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import {
@@ -42,6 +42,77 @@ export default function CalendarSyncSettings() {
   // Per-conflict choice of the manual booking that matches the imported event.
   const [linkChoice, setLinkChoice] = useState({});
   const [linkingId, setLinkingId] = useState(null);
+
+  const tabsRef = useRef(null);
+  const suppressClickRef = useRef(false);
+
+  // Desktop: wheel → horizontal scroll (native non-passive listener so
+  // preventDefault works despite React's passive root wheel handler).
+  // Mouse drag-to-scroll with click suppression as the engine-independent
+  // fallback (works across Blink/WebKit/Firefox scrollLeft sign differences).
+  // Touch is left to the browser's native scrolling of the overflow-x row —
+  // driving scrollLeft from pointer events too would fight it.
+  // The deps include the loading/error flags: the tab row is not mounted
+  // while they render, so the ref is null on the first effect run.
+  useEffect(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+
+    let startX = 0;
+    let startScroll = 0;
+    let isDragging = false;
+
+    const onWheel = (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+
+    const onPointerDown = (e) => {
+      if (e.pointerType !== 'mouse') return;
+      isDragging = true;
+      suppressClickRef.current = false;
+      startX = e.clientX;
+      startScroll = el.scrollLeft;
+      el.style.cursor = 'grabbing';
+    };
+
+    const onPointerMove = (e) => {
+      if (!isDragging) return;
+      suppressClickRef.current = true;
+      el.scrollLeft = startScroll - (e.clientX - startX);
+    };
+
+    const onPointerUp = () => {
+      isDragging = false;
+      el.style.cursor = '';
+    };
+
+    const onClickCapture = (e) => {
+      if (suppressClickRef.current) {
+        suppressClickRef.current = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('click', onClickCapture, true);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    return () => {
+      el.removeEventListener('wheel', onWheel, { passive: false });
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('click', onClickCapture, true);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [loading, loadError]);
 
   const apartmentId = selectedId || apartments[0]?.id || '';
   const apartment = apartments.find((item) => item.id === apartmentId);
@@ -273,7 +344,12 @@ export default function CalendarSyncSettings() {
         </div>
       </div>
 
-      <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none" role="tablist" aria-label="وحدات مزامنة التقويم">
+      <div
+        ref={tabsRef}
+        className={`flex gap-2 overflow-x-auto pb-1 ${typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches ? 'scrollbar-none' : ''}`}
+        role="tablist"
+        aria-label="وحدات مزامنة التقويم"
+      >
         {apartments.map((item) => {
           const count = connections.filter((connection) => connection.apartmentId === item.id).length;
           const active = item.id === apartmentId;

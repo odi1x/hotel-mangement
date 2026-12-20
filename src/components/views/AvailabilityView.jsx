@@ -472,7 +472,7 @@ export default function AvailabilityView({ openBookingForm }) {
 
         {/* Cluster 2 — the layout switcher (a real tab bar: it swaps the
             whole content area) plus the filter sheet trigger. */}
-        <div className="flex items-center gap-2 md:gap-4 flex-1 md:flex-none justify-end">
+        <div className="flex items-center gap-2 md:gap-4 md:flex-none md:ms-auto justify-end">
           <SegmentedControl
             options={[
               { value: 'timeline', label: 'عرض الجدول الزمني', shortLabel: 'زمني', icon: GanttChart, controls: 'availability-panel' },
@@ -627,7 +627,7 @@ export default function AvailabilityView({ openBookingForm }) {
         </div>
         )
       ) : layout === 'monthly' ? (
-        <div id="availability-panel" role="tabpanel">
+        <div id="availability-panel" role="tabpanel" className="flex-1 min-h-0 overflow-y-auto bg-canvas dark:bg-surface-dark select-none pt-2 md:pt-0 pb-24 md:pb-0">
           <MonthlyGridSchedule
             groups={visibleGroups}
             bookings={availabilityBookings}
@@ -773,7 +773,7 @@ export default function AvailabilityView({ openBookingForm }) {
                       // of its room: black for the ones still to come,
                       // grey for the ones that are over, and the accent
                       // for the room somebody is in right now.
-                      const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
+                      const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, blocked: b.isAvailabilityBlock, darkMode });
 
                       const style = {
                         gridColumn: `${2 + it.from} / span ${it.to - it.from + 1}`,
@@ -797,6 +797,10 @@ export default function AvailabilityView({ openBookingForm }) {
                         ...(isPending
                           ? {}
                           : { backgroundColor: tone.bg, color: tone.tx, border: `1px solid ${tone.bd}` }),
+                        ...(b.isAvailabilityBlock ? {
+                          backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 2px, ${darkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)'} 2px, ${darkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)'} 4px)`,
+                          backgroundSize: '6px 6px',
+                        } : {}),
                       };
                       const nights = Math.max(1, it.endDay - it.startDay);
                       const statusTxt = b.isAvailabilityBlock ? 'محظور يدوياً' : isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';

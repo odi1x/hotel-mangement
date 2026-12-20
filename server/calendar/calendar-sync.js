@@ -102,6 +102,10 @@ export async function downloadCalendar(importUrl, {
         headers: {
           Accept: 'text/calendar, text/plain;q=0.9, */*;q=0.5',
           'User-Agent': 'RentFlow-Calendar-Sync/1.0',
+          // Ask intermediate CDN/proxy caches to revalidate with the platform
+          // origin instead of serving a stale snapshot — a cached feed that
+          // still contains a released block keeps our dates closed.
+          'Cache-Control': 'no-cache',
         },
       });
 

@@ -118,6 +118,32 @@ test('updates a changed reservation and cancels after two missing snapshots', ()
   assert.equal(secondMissing.counts.cancelled, 1);
 });
 
+test('a platform blackout with no booking opens after two missing snapshots', () => {
+  // The platform closes dates without a booking (host blackout / maintenance)
+  // and later releases them by removing the event from the feed. One absence
+  // is not proof of a release — the dates stay closed — and the second
+  // consecutive absence cancels the event, which opens the dates everywhere:
+  // grids, public link, and export all filter on status 'active'.
+  const blackout = stored('blackout-1', '2026-12-10', '2026-12-15');
+
+  const first = planCalendarSync({ incoming: [], existingEvents: [blackout], externalBlockers: [] });
+  assert.equal(first.missing[0].data.missingCount, 1);
+  assert.equal(first.missing[0].data.status, 'active');
+  assert.equal(first.counts.cancelled, 0);
+
+  const second = planCalendarSync({
+    incoming: [],
+    existingEvents: [{ ...blackout, missingCount: 1 }],
+    externalBlockers: [],
+  });
+  assert.equal(second.missing[0].data.status, 'cancelled');
+  assert.equal(second.counts.cancelled, 1);
+
+  // The released event no longer occupies the availability grids.
+  const merged = mergeCalendarStays([], [{ ...blackout, status: 'cancelled' }], []);
+  assert.equal(merged.length, 0);
+});
+
 test('UID-only cancellation reuses stored dates', () => {
   const original = stored('airbnb-1', '2026-12-10', '2026-12-15');
   const plan = planCalendarSync({

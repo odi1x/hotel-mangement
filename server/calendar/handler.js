@@ -202,6 +202,38 @@ export default async function handler(req, res) {
         return res.status(200).json(updated);
       }
 
+      // Sync-stale: refresh any enabled connection whose last sync is older
+      // than ~10 minutes (or never synced), capped at 3 per request so a
+      // single client poll can't burst every platform at once.
+      if (body.action === 'sync-stale') {
+        const staleSince = new Date(Date.now() - 10 * 60 * 1000);
+        const connections = await prisma.calendarConnection.findMany({
+          where: {
+            userId: targetUserId,
+            enabled: true,
+            OR: [
+              { lastSyncAt: null },
+              { lastSyncAt: { lt: staleSince } },
+            ],
+          },
+          select: { id: true },
+          // Nulls first: a connection that never completed a sync is the
+          // stalest of all (Postgres defaults to NULLS LAST on ASC).
+          orderBy: [{ lastSyncAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
+          take: 3,
+        });
+        const results = [];
+        for (const connection of connections) {
+          results.push(await syncCalendarConnection(connection.id));
+        }
+        return res.status(200).json({
+          total: results.length,
+          succeeded: results.filter((result) => result.ok).length,
+          failed: results.filter((result) => !result.ok).length,
+          results,
+        });
+      }
+
       // Manual availability block: closes dates everywhere (grids, exports,
       // public link, new bookings) without touching guests or money.
       if (body.action === 'create-block') {

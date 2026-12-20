@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from './AuthContext';
 import toast from 'react-hot-toast';
@@ -123,6 +123,29 @@ export const DataProvider = ({ children }) => {
     if (force) fetchCache.delete('calendar-blocks');
     await fetchWithTTL(`${API_BASE_URL}/apartments?action=calendar-blocks`, setAvailabilityBlocks, 'calendar-blocks');
   };
+
+  // Refresh any connection whose last sync is older than ~10 minutes, then
+  // reload calendar events + blocks so the grids reflect the new data.
+  // The server action is owner-only (403 otherwise), so non-admins just get
+  // the event/block refresh without triggering a sync.
+  const syncStaleCalendar = async () => {
+    try {
+      if (isAdmin) {
+        await axios.post(`${API_BASE_URL}/apartments?action=calendar`, { action: 'sync-stale' });
+      }
+      await fetchCalendarEvents({ force: true });
+      await fetchAvailabilityBlocks({ force: true });
+    } catch (err) {
+      console.error('Stale calendar sync failed:', err);
+    }
+  };
+
+  // The fetch helpers above are not memoized, so syncStaleCalendar's identity
+  // changes on every render. The poll effects below must not re-run each time
+  // (the interval would be torn down and recreated, never firing), so the
+  // latest function is read through a ref instead of a dependency.
+  const syncStaleRef = useRef(syncStaleCalendar);
+  useEffect(() => { syncStaleRef.current = syncStaleCalendar; });
 
   // Manual date blocks: availability-only closures (no guest, no money).
   const addAvailabilityBlock = async (blockData) => {
@@ -454,6 +477,25 @@ export const DataProvider = ({ children }) => {
     Promise.all(jobs).finally(() => setLoading(false));
   }, [token, shouldFetchMaintenance, shouldFetchPricing, shouldFetchExpenses, shouldFetchCleaning, shouldFetchCleaningTemplates, shouldFetchPartners]);
 
+  // Background poll: sync any stale connections roughly every 10 minutes so
+  // inbound platform changes surface without the user opening Settings.
+  useEffect(() => {
+    if (!token) return;
+    const timer = setInterval(() => syncStaleRef.current(), 10 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [token]);
+
+  // Visibility change: refresh when the user returns to the tab, so a
+  // connection that went stale while the tab was backgrounded catches up.
+  useEffect(() => {
+    if (!token) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncStaleRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [token]);
+
   // Analytics fetch — gated and dependent on filter
   useEffect(() => {
     if (token && shouldFetchAnalytics) fetchAnalytics();
@@ -671,6 +713,7 @@ export const DataProvider = ({ children }) => {
       bookings,
       calendarEvents,
       fetchCalendarEvents,
+      syncStaleCalendar,
       availabilityBlocks,
       fetchAvailabilityBlocks,
       addAvailabilityBlock,
