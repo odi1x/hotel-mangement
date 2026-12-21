@@ -149,6 +149,7 @@ export default function MonthlyGridSchedule({
   onReorderUnits,
   onReorderLocations,
   onOpenBooking,
+  onRangeSelected,
   onOpenBookingDetails,
 }) {
   // The building sections start FOLDED. The monthly grid is a long page —
@@ -166,8 +167,10 @@ export default function MonthlyGridSchedule({
   const dragRef = useRef(null);
   const suppressClickRef = useRef(false);
   const onOpenBookingRef = useRef(onOpenBooking);
+  const onRangeSelectedRef = useRef(onRangeSelected);
 
   useEffect(() => { onOpenBookingRef.current = onOpenBooking; }, [onOpenBooking]);
+  useEffect(() => { onRangeSelectedRef.current = onRangeSelected; }, [onRangeSelected]);
 
   const year = month.getFullYear();
   const mon = month.getMonth();
@@ -278,11 +281,16 @@ export default function MonthlyGridSchedule({
       if (!first || !last) return;
 
       suppressClickRef.current = true;
-      onOpenBookingRef.current({
+      // A dragged range ends in the parent's "booking or block" choice —
+      // not directly in the booking form. A single click keeps its direct
+      // booking flow (handled by the cell's onClick).
+      const payload = {
         apartmentId: cur.aptId,
         startDate: fmtDate(first.date),
         endDate: fmtDate(last.date),
-      });
+      };
+      if (onRangeSelectedRef.current) onRangeSelectedRef.current(payload);
+      else onOpenBookingRef.current(payload);
     };
     window.addEventListener('mouseup', up);
     return () => window.removeEventListener('mouseup', up);
@@ -297,7 +305,11 @@ export default function MonthlyGridSchedule({
   }
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto bg-canvas dark:bg-surface-dark pb-24 md:pb-0">
+    /* No overflow here on purpose: this root must not become a scroll
+       container, or the sticky summary strip and the sticky unit rail
+       would be trapped inside a box that never scrolls. The availability
+       panel in AvailabilityView is the one scrollport for this view. */
+    <div className="bg-canvas dark:bg-surface-dark">
       {/* Summary strip — sticky so the collapse-all control stays reachable
           while scrolling a long property. */}
       <div className="sticky top-0 z-10 flex items-center gap-3 px-3 md:px-4 py-2 bg-canvas/90 dark:bg-surface-dark/90 backdrop-blur-sm border-b border-hairline-soft dark:border-hairline-dark-soft">
@@ -418,7 +430,7 @@ function UnitRail({ group, panelId, openId, canReorder, onSelect, onReorder }) {
 
   return (
     <div
-      className="md:w-[72px] grid grid-cols-5 gap-2 md:grid-cols-1 scrollbar-none"
+      className="mg-rail md:w-[72px] grid grid-cols-5 gap-2 md:grid-cols-1"
       role="group"
       aria-label={`وحدات ${group.name}`}
     >

@@ -9,11 +9,11 @@ import toast from 'react-hot-toast';
  * (both availability layouts, the public booking link, and the exported
  * iCal feed) without creating a guest, a price, or a payment.
  */
-export default function BlockDatesModal({ onClose, initialApartmentId = '' }) {
+export default function BlockDatesModal({ onClose, initialApartmentId = '', initialStartDate = '', initialEndDate = '' }) {
   const { apartments, addAvailabilityBlock } = useData();
   const [apartmentId, setApartmentId] = useState(initialApartmentId);
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [startDate, setStartDate] = useState(initialStartDate);
+  const [endDate, setEndDate] = useState(initialEndDate);
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
