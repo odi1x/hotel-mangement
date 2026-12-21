@@ -38,9 +38,22 @@ export default function ResidentFilters({ filters, onChange, onReset, apartments
   const openPanel = () => {
     const r = triggerRef.current?.getBoundingClientRect();
     if (r) {
+      const vw = window.innerWidth;
+      // Align the panel's right edge with the trigger — unless that pushes
+      // it off the LEFT of the screen. The residents header parks the filter
+      // cluster at the far edge in RTL, so the trigger is often too close to
+      // it for a 320px panel to extend leftward from there; in that case the
+      // panel aligns its left edge with the trigger instead. PANEL_W matches
+      // w-80; the max-w cap only binds below 352px, impossible on desktop.
+      const PANEL_W = 320;
+      const desiredRight = vw - r.right;
+      const maxRight = vw - PANEL_W - 8;
+      const right = desiredRight <= Math.max(8, maxRight)
+        ? desiredRight
+        : Math.max(8, vw - r.left - PANEL_W);
       setPanelPos({
         top: r.bottom + 8,
-        right: Math.max(8, window.innerWidth - r.right),
+        right: Math.max(8, right),
       });
     }
     setOpen(true);
