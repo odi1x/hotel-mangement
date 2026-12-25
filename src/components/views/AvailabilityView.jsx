@@ -28,7 +28,6 @@ export default function AvailabilityView({ openBookingForm }) {
   const canSeePrices = user?.role === 'admin' || user?.permissions?.canViewPrices !== false;
   const { darkMode } = useTheme();
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [viewMode, setViewMode] = useState('month');
   // Which LAYOUT the page renders: the timeline strip ('timeline', the
   // default and unchanged) or the per-unit month grid ('monthly').
   const [layout, setLayout] = useState('timeline');
@@ -70,20 +69,9 @@ export default function AvailabilityView({ openBookingForm }) {
 
   const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
-  // ---- View mode: week / half-month / month ----
+  // ---- The visible span (a rolling 30-day window) ----
   const range = useMemo(() => {
     const d = new Date(currentDate);
-    const mk = (yy, mm, dd) => new Date(yy, mm, dd);
-    if (viewMode === 'week') {
-      const start = new Date(d); start.setDate(d.getDate() - d.getDay());
-      return Array.from({ length: 7 }, (_, i) => mk(start.getFullYear(), start.getMonth(), start.getDate() + i));
-    }
-    if (viewMode === 'half') {
-      const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      const first = d.getDate() <= 15;
-      const s = first ? 1 : 16, e = first ? 15 : dim;
-      return Array.from({ length: e - s + 1 }, (_, i) => mk(d.getFullYear(), d.getMonth(), s + i));
-    }
     // Month mode is a rolling 30-day view starting 3 days before `currentDate`,
     // NOT the calendar month 1-30. Past bookings matter far less than the near
     // future, so we anchor slightly behind today and show the next ~27 days.
@@ -91,7 +79,7 @@ export default function AvailabilityView({ openBookingForm }) {
     const start = new Date(d);
     start.setDate(d.getDate() - 3);
     return Array.from({ length: 30 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
-  }, [currentDate, viewMode]);
+  }, [currentDate]);
 
   const rangeStart = range[0];
   const rangeEnd = range[range.length - 1];
@@ -106,9 +94,7 @@ export default function AvailabilityView({ openBookingForm }) {
       setCurrentDate(d);
       return;
     }
-    if (viewMode === 'week') d.setDate(d.getDate() + dir * 7);
-    else if (viewMode === 'half') d.setDate(d.getDate() + dir * 15);
-    else d.setDate(d.getDate() + dir * 30); // month = rolling 30-day window
+    d.setDate(d.getDate() + dir * 30); // timeline = rolling 30-day window
     setCurrentDate(d);
   };
   const handlePrevMonth = () => shiftRange(1);   // RTL: chevron-right = forward
@@ -428,25 +414,12 @@ export default function AvailabilityView({ openBookingForm }) {
     <div className="flex-1 min-h-0 h-full w-full bg-canvas dark:bg-surface-dark rounded-lg border border-hairline dark:border-hairline-dark overflow-hidden flex flex-col">
       <span className="sr-only" aria-live="polite">{unitDrag.liveMessage}</span>
       <div className="p-3 md:p-4 border-b border-hairline-soft dark:border-hairline-dark flex flex-col gap-2 md:flex-row md:items-center md:gap-4 bg-canvas dark:bg-surface-dark">
-        {/* Cluster 1 — the layout toggle leads the bar, then identity,
-            navigation, and span. Every control here is anchored to the
-            start, and the label sits in a fixed-width slot, so swapping
-            Timeline ↔ Monthly never shifts anything downstream. */}
+        {/* Cluster 1 — the dates lead the bar: the visible range (or the
+            month, in the monthly grid) first, then navigation with Today,
+            then the layout switch. The week / half-month span switch is
+            gone; the timeline is always the rolling 30-day window. */}
         <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1 md:flex-none">
-          {/* Layout toggle — first in the bar in both layouts. */}
-          <SegmentedControl
-            options={[
-              { value: 'timeline', label: 'عرض الجدول الزمني', shortLabel: 'زمني', icon: GanttChart, controls: 'availability-panel' },
-              { value: 'monthly', label: 'عرض الشبكة الشهرية', shortLabel: 'شبكة', icon: LayoutGrid, controls: 'availability-panel' },
-            ]}
-            value={layout}
-            onChange={setLayout}
-            ariaLabel="طريقة عرض جدول التوفر"
-            className="shrink-0"
-            itemClassName="justify-center text-2xs md:text-xs px-2 md:px-3"
-          />
-
-          <h3 className="font-semibold text-ink dark:text-white flex items-center gap-1 md:gap-2 text-xs md:text-lg tracking-tight leading-tight whitespace-nowrap min-w-0 md:w-48 lg:w-60 md:flex-none">
+          <h3 className="font-semibold text-ink dark:text-white flex items-center gap-1 md:gap-2 text-xs md:text-lg tracking-tight leading-tight whitespace-nowrap min-w-0">
             <Calendar size={14} className="text-ink dark:text-white shrink-0 md:hidden" />
             <Calendar size={20} className="text-ink dark:text-white shrink-0 hidden md:block" />
             {layout === 'monthly' ? (
@@ -471,25 +444,18 @@ export default function AvailabilityView({ openBookingForm }) {
             <button onClick={handlePrevMonth} className="p-1 hover:bg-surface-soft dark:hover:bg-hairline-dark rounded text-muted hover:text-ink dark:hover:text-white transition-colors"><ChevronLeft size={14} className="md:hidden" /><ChevronLeft size={18} className="hidden md:block" /></button>
           </div>
 
-          {/* Span: an inline mode switch, not a tab bar — the same grid,
-              shown over a different span. The monthly layout always shows a
-              whole calendar month, so it has no span to switch. */}
-          {layout === 'timeline' && (
-            <SegmentedControl
-              options={[
-                { value: 'week', label: 'أسبوع' },
-                { value: 'half', label: 'نصف شهر', shortLabel: 'نصف' },
-                { value: 'month', label: 'شهر' },
-              ]}
-              value={viewMode}
-              onChange={setViewMode}
-              ariaLabel="نطاق عرض التوفر"
-              role="radiogroup"
-              size="sm"
-              className="shrink-0 flex-1 md:flex-none min-w-0"
-              itemClassName="text-2xs md:text-xs px-1.5 md:px-3 flex-1 md:flex-none text-center"
-            />
-          )}
+          {/* Layout switch — the timeline strip or the monthly grid. */}
+          <SegmentedControl
+            options={[
+              { value: 'timeline', label: 'عرض الجدول الزمني', shortLabel: 'زمني', icon: GanttChart, controls: 'availability-panel' },
+              { value: 'monthly', label: 'عرض الشبكة الشهرية', shortLabel: 'شبكة', icon: LayoutGrid, controls: 'availability-panel' },
+            ]}
+            value={layout}
+            onChange={setLayout}
+            ariaLabel="طريقة عرض جدول التوفر"
+            className="shrink-0"
+            itemClassName="justify-center text-2xs md:text-xs px-2 md:px-3"
+          />
         </div>
 
         {/* Cluster 2 — the action buttons, anchored to the end of the bar.
@@ -655,7 +621,7 @@ export default function AvailabilityView({ openBookingForm }) {
       ) : (() => {
         const wd = ['أحد','إثن','ثلا','أرب','خمي','جمع','سبت'];
         const N = range.length;
-        const minCol = viewMode === 'week' ? 90 : viewMode === 'half' ? 60 : 40;
+        const minCol = 40;
         const rowH = 46;
 
         // Unit column narrower on mobile (108px) than desktop (172px) so

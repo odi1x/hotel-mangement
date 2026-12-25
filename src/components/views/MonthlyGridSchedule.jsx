@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, ChevronDown } from 'lucide-react';
+import { Building2 } from 'lucide-react';
 import { stayTone } from '../../lib/stayTone';
 import { formatSAR } from '../../lib/paymentUtils';
 import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '../../lib/halfDay';
@@ -15,11 +15,12 @@ import OrderGrip from '../ui/OrderGrip';
  * building's month shaped?" — and a month is easier to read as a calendar
  * than as a strip.
  *
- * So this view groups units by building/location. Under each building name
- * there is a RAIL of the building's units — one small photo plate each — and
- * exactly one of them is open, showing its month grid. The photo is the
- * index; the calendar is the answer. Listing every unit's calendar at once
- * put four full calendars on screen where the operator needs one.
+ * So this view groups units by building/location. A centered row of building
+ * tabs opens ONE building at a time: under the chosen tab sits a RAIL of that
+ * building's units — one small photo plate each — and exactly one is open,
+ * showing its month grid. The photo is the index; the calendar is the answer.
+ * Opening every building at once made the page too long to scroll and swept
+ * each unit rail away; one building at a time keeps the rail pinned.
  *
  *   - The plate shows the unit's photo; the name surfaces on hover/focus
  *     (and stays for the open unit) so the rail itself stays quiet.
@@ -152,11 +153,10 @@ export default function MonthlyGridSchedule({
   onRangeSelected,
   onOpenBookingDetails,
 }) {
-  // The building sections start FOLDED. The monthly grid is a long page —
-  // one calendar per building — and the desk opens the building it is
-  // working on rather than scrolling past every other one. A building the
-  // desk opens is remembered until the page is closed.
-  const [collapsed, setCollapsed] = useState({});
+  // One building on screen at a time: the desk picks a building from the
+  // tabs and sees only its units. Stored as a key (not a flag) so the
+  // choice survives a change in the unit filter.
+  const [activeKey, setActiveKey] = useState(null);
   // Which unit is open inside each building. Defaults to the building's
   // first unit so the screen opens on a real calendar instead of a void.
   const [openUnits, setOpenUnits] = useState({});
@@ -216,22 +216,14 @@ export default function MonthlyGridSchedule({
 
   const todayDay = floorDay(new Date());
 
-  // A building with no answer in the map is folded.
-  const isCollapsedFor = (key) => (collapsed[key] === undefined ? true : !!collapsed[key]);
-  const allCollapsed = groups.length > 0 && groups.every((g) => isCollapsedFor(g.key));
-
-  const toggleGroup = (key) => setCollapsed((prev) => ({ ...prev, [key]: !isCollapsedFor(key) }));
-  const toggleAll = () => {
-    if (allCollapsed) {
-      const next = {};
-      groups.forEach((g) => { next[g.key] = false; });
-      setCollapsed(next);
-      return;
-    }
-    const next = {};
-    groups.forEach((g) => { next[g.key] = true; });
-    setCollapsed(next);
-  };
+  // The building on screen: the picked one, or the first when nothing is
+  // picked yet (or the picked building was filtered out of view).
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.key === activeKey) || groups[0] || null,
+    [groups, activeKey]
+  );
+  const openId = activeGroup ? (openUnits[activeGroup.key] || activeGroup.units[0]?.id) : null;
+  const openApt = activeGroup ? activeGroup.units.find((u) => u.id === openId) : null;
 
   /* ---- range drag -------------------------------------------------- */
 
@@ -306,110 +298,99 @@ export default function MonthlyGridSchedule({
 
   return (
     /* No overflow here on purpose: this root must not become a scroll
-       container, or the sticky summary strip and the sticky unit rail
+       container, or the sticky tab strip and the sticky unit rail
        would be trapped inside a box that never scrolls. The availability
        panel in AvailabilityView is the one scrollport for this view. */
     <div className="bg-canvas dark:bg-surface-dark">
-      {/* Summary strip — sticky so the collapse-all control stays reachable
-          while scrolling a long property. */}
-      <div className="sticky top-0 z-10 flex items-center gap-3 px-3 md:px-4 py-2 bg-canvas/90 dark:bg-surface-dark/90 backdrop-blur-sm border-b border-hairline-soft dark:border-hairline-dark-soft">
-        <span className="text-xs text-muted dark:text-body-dark">
-          {allUnits.length} وحدة · {groups.length} موقع
-        </span>
-        <button
-          type="button"
-          onClick={toggleAll}
-          className="mr-auto text-xs font-semibold text-accent-strong hover:underline underline-offset-2 transition-colors"
-        >
-          {allCollapsed ? 'فتح الكل' : 'طي الكل'}
-        </button>
-      </div>
-
-      <div className="p-3 md:p-4 space-y-5">
-        {groups.map((group, gi) => {
-          const isCollapsed = isCollapsedFor(group.key);
-          const openId = openUnits[group.key] || group.units[0]?.id;
-          const openApt = group.units.find((u) => u.id === openId);
-          const panelId = `mg-cal-${gi}`;
-
-          return (
-            <section
-              key={group.key}
-              ref={locationDrag.register(group.key)}
-              data-dragging={locationDrag.dragId === group.key ? 'true' : 'false'}
-              className="ord-item"
-            >
-              <div className="ord-row flex items-center gap-1 rounded-lg bg-surface-card dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft px-2 py-1.5">
-                {canReorder && (
-                  <OrderGrip
-                    label={`إعادة ترتيب ${group.name}`}
-                    dragProps={locationDrag.gripProps(group.key)}
-                    active={locationDrag.dragId === group.key}
-                  />
-                )}
-                <button
-                  type="button"
-                  onClick={() => toggleGroup(group.key)}
-                  aria-expanded={!isCollapsed}
-                  className="flex-1 min-w-0 flex items-center gap-2.5 text-right transition-colors active:scale-[0.99]"
+      {/* Building tabs — the desk opens ONE building at a time, so the page
+          stays short and the unit rail below can stay pinned for the whole
+          scroll. Sticky and centered; it scrolls sideways only when there
+          are more buildings than fit. */}
+      <div className="sticky top-0 z-20 overflow-x-auto bg-canvas/90 dark:bg-surface-dark/90 backdrop-blur-sm border-b border-hairline-soft dark:border-hairline-dark-soft">
+        <div className="flex items-center gap-2 px-3 h-12 w-max mx-auto">
+          {groups.map((group) => {
+            const isActive = !!activeGroup && group.key === activeGroup.key;
+            return (
+              <div
+                key={group.key}
+                ref={locationDrag.register(group.key)}
+                data-dragging={locationDrag.dragId === group.key ? 'true' : 'false'}
+                className="ord-item shrink-0"
+              >
+                <div className={`ord-row flex items-center gap-0.5 rounded-full border h-8 ps-1 pe-3 transition-colors ${
+                  isActive
+                    ? 'bg-ink border-ink'
+                    : 'bg-surface-card dark:bg-surface-dark-elevated border-hairline dark:border-hairline-dark'
+                }`}
                 >
-                  <ChevronDown
-                    size={16}
-                    aria-hidden="true"
-                    className={`shrink-0 text-muted transition-transform duration-200 ${isCollapsed ? 'rotate-90' : 'rotate-0'}`}
-                    style={{ transitionTimingFunction: 'var(--ease-out)' }}
-                  />
-                  <Building2 size={16} aria-hidden="true" className="shrink-0 text-muted" />
-                  <span className="text-sm font-semibold text-ink dark:text-white truncate">{group.name}</span>
-                </button>
-                <span className="text-2xs font-semibold text-muted dark:text-body-dark shrink-0">
-                  {group.units.length} وحدة
-                </span>
-              </div>
-
-              <div className="mg-collapse" data-collapsed={isCollapsed ? 'true' : 'false'}>
-                <div className="overflow-hidden min-h-0">
-                  {/* The rail of units, and the one calendar they open. */}
-                  <div className="pt-3 grid gap-3 md:gap-4 md:grid-cols-[auto_minmax(0,1fr)] items-start">
-                    <UnitRail
-                      group={group}
-                      panelId={panelId}
-                      openId={openId}
-                      canReorder={canReorder}
-                      onSelect={(id) => setOpenUnits((prev) => ({ ...prev, [group.key]: id }))}
-                      onReorder={(from, to) => onReorderUnits(group.key, from, to)}
+                  {canReorder && (
+                    <OrderGrip
+                      label={`إعادة ترتيب ${group.name}`}
+                      dragProps={locationDrag.gripProps(group.key)}
+                      active={locationDrag.dragId === group.key}
                     />
-
-                    <div className="min-w-0">
-                      {openApt ? (
-                        <UnitMonthCard
-                          apt={openApt}
-                          cells={cells}
-                          weekCount={weekCount}
-                          layout={byUnit.get(openApt.id)}
-                          drag={drag}
-                          darkMode={darkMode}
-                          canSeePrices={canSeePrices}
-                          canBook={canBook}
-                          todayDay={todayDay}
-                          onDragStart={handleDragStart}
-                          onDragEnter={handleDragEnter}
-                          onCellClick={handleCellClick}
-                          onOpenBookingDetails={onOpenBookingDetails}
-                        />
-                      ) : (
-                        <div className="rounded-lg border border-dashed border-hairline dark:border-hairline-dark px-4 py-12 text-center">
-                          <p className="text-sm font-semibold text-ink dark:text-white">اختر وحدة</p>
-                          <p className="text-xs text-muted dark:text-body-dark mt-1">اضغط صورة الوحدة لعرض تقويمها</p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveKey(group.key)}
+                    aria-pressed={isActive}
+                    className={`flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
+                      isActive ? 'text-white' : 'text-body dark:text-body-dark'
+                    }`}
+                  >
+                    <Building2 size={13} aria-hidden="true" className={isActive ? 'text-white' : 'text-muted'} />
+                    <span className="max-w-[9rem] truncate">{group.name}</span>
+                    <span className={`text-2xs font-bold tabular-nums leading-none rounded-full px-1.5 py-0.5 ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-surface-strong dark:bg-hairline-dark text-muted dark:text-body-dark'
+                    }`}
+                    >
+                      {group.units.length}
+                    </span>
+                  </button>
                 </div>
               </div>
-            </section>
-          );
-        })}
+            );
+          })}
+        </div>
+      </div>
+
+      {/* The chosen building: its unit rail, and the one unit's calendar. */}
+      <div className="p-3 md:p-4">
+        <div className="grid gap-3 md:gap-4 md:grid-cols-[auto_minmax(0,1fr)] items-start">
+          <UnitRail
+            group={activeGroup}
+            panelId="mg-cal"
+            openId={openId}
+            canReorder={canReorder}
+            onSelect={(id) => setOpenUnits((prev) => ({ ...prev, [activeGroup.key]: id }))}
+            onReorder={(from, to) => onReorderUnits(activeGroup.key, from, to)}
+          />
+
+          <div className="min-w-0">
+            {openApt ? (
+              <UnitMonthCard
+                apt={openApt}
+                cells={cells}
+                weekCount={weekCount}
+                layout={byUnit.get(openApt.id)}
+                drag={drag}
+                darkMode={darkMode}
+                canSeePrices={canSeePrices}
+                canBook={canBook}
+                todayDay={todayDay}
+                onDragStart={handleDragStart}
+                onDragEnter={handleDragEnter}
+                onCellClick={handleCellClick}
+                onOpenBookingDetails={onOpenBookingDetails}
+              />
+            ) : (
+              <div className="rounded-lg border border-dashed border-hairline dark:border-hairline-dark px-4 py-12 text-center">
+                <p className="text-sm font-semibold text-ink dark:text-white">اختر وحدة</p>
+                <p className="text-xs text-muted dark:text-body-dark mt-1">اضغط صورة الوحدة لعرض تقويمها</p>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
       <span className="sr-only" aria-live="polite">{locationDrag.liveMessage}</span>
     </div>
