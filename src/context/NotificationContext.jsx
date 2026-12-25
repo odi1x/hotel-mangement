@@ -89,23 +89,32 @@ export const NotificationProvider = ({ children }) => {
     };
 
     runDailySummary();
-    // Polling every 60s (was 20s) — that's ~1,440 fetches/day per open tab
-    // instead of ~4,320. Skip entirely when the tab is hidden: nobody's
-    // looking, no point burning DB compute. focus/visibilitychange listeners
-    // still refresh instantly when the user returns, so notifications never
-    // feel stale in practice.
+    // Tick every 30s, but refreshThrottled caps real requests to one per 3 min.
+    // A 3-min interval could land just inside the 3-min throttle window and skip
+    // a poll entirely; the finer tick guarantees a request fires within 30s of
+    // the window opening. Opening the panel calls fetchNotifications() directly
+    // and still refreshes immediately.
+    const REQUEST_MS = 3 * 60 * 1000;
+    const TICK_MS = 30 * 1000;
+    let lastRefreshAt = Date.now();
+    const refreshThrottled = () => {
+      const now = Date.now();
+      if (now - lastRefreshAt < REQUEST_MS) return;
+      lastRefreshAt = now;
+      fetchNotifications();
+      runDailySummary();
+    };
     const interval = setInterval(() => {
       if (document.hidden) return;
-      fetchNotifications();
-    }, 60000);
-    const onFocus = () => { fetchNotifications(); runDailySummary(); };
-    const onVisible = () => { if (!document.hidden) { fetchNotifications(); runDailySummary(); } };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisible);
+      refreshThrottled();
+    }, TICK_MS);
+    const onReturn = () => { if (!document.hidden) refreshThrottled(); };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
     return () => {
       clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);

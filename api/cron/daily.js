@@ -230,6 +230,8 @@ export default async function handler(req, res) {
     return res.status(401).json({ message: 'Unauthorized cron request' });
   }
 
+  console.log(JSON.stringify({ event: 'cron-invocation', action: req.query.action || 'daily', at: new Date().toISOString() }));
+
   // A dedicated calendar-only action lets a free external scheduler call the
   // existing daily function every 15 minutes without adding another function.
   if (req.query.action === 'calendar') {
@@ -244,9 +246,13 @@ export default async function handler(req, res) {
 
   const failures = [];
   const run = async (label, fn) => {
+    const stepStart = Date.now();
     try {
-      return await fn();
+      const result = await fn();
+      console.log(JSON.stringify({ event: 'cron-step', label, ms: Date.now() - stepStart, ok: true }));
+      return result;
     } catch (error) {
+      console.log(JSON.stringify({ event: 'cron-step', label, ms: Date.now() - stepStart, ok: false, error: error.message }));
       console.error(`Cron step "${label}" failed:`, error);
       failures.push({ step: label, error: error.message });
       return null;

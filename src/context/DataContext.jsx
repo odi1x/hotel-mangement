@@ -481,7 +481,10 @@ export const DataProvider = ({ children }) => {
   // inbound platform changes surface without the user opening Settings.
   useEffect(() => {
     if (!token) return;
-    const timer = setInterval(() => syncStaleRef.current(), 10 * 60 * 1000);
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      syncStaleRef.current();
+    }, 10 * 60 * 1000);
     return () => clearInterval(timer);
   }, [token]);
 
@@ -489,18 +492,27 @@ export const DataProvider = ({ children }) => {
   // connection that went stale while the tab was backgrounded catches up.
   useEffect(() => {
     if (!token) return;
+    const VISIBILITY_THROTTLE_MS = 5 * 60 * 1000;
+    let lastSyncAt = 0;
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') syncStaleRef.current();
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSyncAt < VISIBILITY_THROTTLE_MS) return;
+      lastSyncAt = now;
+      syncStaleRef.current();
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [token]);
 
-  // Analytics fetch — gated and dependent on filter
+  // Analytics fetch — gated and dependent on filter. `loading` flips to false
+  // only after the bootstrap (including fetchBookings) settles, so gating on it
+  // fetches exactly once on page load: the bookings [] → [data] transition no
+  // longer double-fires it, while later bookings/filter changes still refresh.
   useEffect(() => {
-    if (token && shouldFetchAnalytics) fetchAnalytics();
+    if (token && shouldFetchAnalytics && !loading) fetchAnalytics();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, analyticsFilter, bookings, shouldFetchAnalytics]);
+  }, [token, analyticsFilter, bookings, shouldFetchAnalytics, loading]);
 
   const addApartment = async (apartmentData) => {
     try {

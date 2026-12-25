@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "start": "node server.js",
+    "server": "node local-server.js",
+    "local": "concurrently -k -n API,WEB -c cyan,green \"npm run server\" \"npm run dev\"",
     "build": "prisma generate --no-hints && vite build",
     "postinstall": "prisma generate",
     "lint": "eslint .",
-    "test:calendar": "node --test tests/calendar-sync.test.js tests/calendar-routes.test.js",
+    "test:calendar": "node --test tests/calendar-sync.test.js tests/calendar-routes.test.js tests/calendar-connection.test.js",
     "preview": "vite preview",
     "seed:demo": "node prisma/seed.js"
   },
@@ -49,6 +52,7 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
+    "concurrently": "^10.1.0",
     "eslint": "^10.2.1",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",

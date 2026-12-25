@@ -1,35 +1,26 @@
+/* global process */
 import express from 'express';
 import cors from 'cors';
 import 'dotenv/config';
-
-import authHandler from './api/auth.js';
-import staffExpensesHandler from './api/staff-expenses.js';
-import apartmentsHandler from './api/apartments.js';
-import bookingsHandler from './api/bookings.js';
-import licensesHandler from './api/licenses.js';
-import notificationsHandler from './api/notifications.js';
-import dailyCronHandler from './api/cron/daily.js';
-import analyticsHandler from './api/analytics.js';
-import staffHandler from './api/staff.js';
+import { mountApiRoutes } from './api-routes.js';
 import { syncAllCalendarConnections } from './server/calendar/calendar-sync.js';
+
+// Local-dev safety net: Node 24 exits on unhandled rejections by default, so
+// a single stray async DB error would kill the whole server (and every request
+// behind it would 502). Log instead of crash so the dev server stays up.
+process.on('unhandledRejection', (reason) => {
+    console.error('[local-server] unhandled rejection:', reason && reason.message ? reason.message : reason);
+});
+process.on('uncaughtException', (err) => {
+    console.error('[local-server] uncaught exception:', err && err.message ? err.message : err);
+});
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-const adaptHandler = (handler) => (req, res) => {
-    return handler(req, res);
-};
-
-app.all('/api/auth', adaptHandler(authHandler));
-app.all('/api/staff-expenses', adaptHandler(staffExpensesHandler));
-app.all('/api/apartments', adaptHandler(apartmentsHandler));
-app.all('/api/bookings', adaptHandler(bookingsHandler));
-app.all('/api/licenses', adaptHandler(licensesHandler));
-app.all('/api/notifications', adaptHandler(notificationsHandler));
-app.all('/api/cron/daily', adaptHandler(dailyCronHandler));
-app.all('/api/analytics', adaptHandler(analyticsHandler));
-app.all('/api/staff', adaptHandler(staffHandler));
+// Route setup is shared with server.js (Railway) so dev and prod never drift.
+mountApiRoutes(app);
 
 const calendarTimer = setInterval(() => {
     syncAllCalendarConnections().catch((error) => console.error('Local calendar sync failed:', error));

@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
-import prisma from '../../prisma.js';
-import { notify } from '../../notify.js';
+import prismaClient from '../../prisma.js';
+import { notify as notifyClient } from '../../notify.js';
 import {
   assertPublicCalendarUrl,
   buildICalendar,
@@ -12,6 +12,10 @@ import {
   parseICalendar,
 } from './ical.js';
 import { OWN_CALENDAR_UID_PREFIX, planCalendarSync } from './calendar-plan.js';
+
+// Alias so the module helpers below keep using `prisma`; syncCalendarConnection
+// shadows it with an injectable double for tests.
+const prisma = prismaClient;
 
 const MAX_FEED_BYTES = 2 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15000;
@@ -87,6 +91,7 @@ export async function downloadCalendar(importUrl, {
   allowLocal = false,
   timeoutMs = FETCH_TIMEOUT_MS,
   maxBytes = MAX_FEED_BYTES,
+  metrics = null,
 } = {}) {
   let current = await assertResolvablePublicUrl(importUrl, allowLocal, lookupImpl);
 
@@ -120,7 +125,14 @@ export async function downloadCalendar(importUrl, {
       const declaredSize = Number(response.headers.get('content-length') || 0);
       if (declaredSize > maxBytes) throw new Error('ملف التقويم أكبر من الحد المسموح');
       // The same abort timer covers BOTH headers and the streamed body.
-      return await readLimitedBody(response, maxBytes);
+      const text = await readLimitedBody(response, maxBytes);
+      if (metrics) {
+        metrics.httpStatus = response.status;
+        metrics.etag = response.headers.get('etag');
+        metrics.lastModified = response.headers.get('last-modified');
+        metrics.payloadBytes = Buffer.byteLength(text, 'utf8');
+      }
+      return text;
     } finally {
       clearTimeout(timeout);
       await dispatcher.destroy();
@@ -142,6 +154,10 @@ function conflictMessage(platform, conflict) {
 
 /** Synchronize one feed. Existing events are untouched on any fetch/parse error. */
 export async function syncCalendarConnection(connectionId, options = {}) {
+  // Injectable doubles for tests (options.prisma / options.notify). Production
+  // passes neither, so these resolve to the real modules — behavior unchanged.
+  const prisma = options.prisma || prismaClient;
+  const notify = options.notify || notifyClient;
   const connection = await prisma.calendarConnection.findUnique({
     where: { id: connectionId },
     include: { apartment: { select: { id: true, name: true } } },
@@ -168,12 +184,19 @@ export async function syncCalendarConnection(connectionId, options = {}) {
   }
 
   try {
+    const metrics = {};
+    const downloadStart = Date.now();
     const text = await downloadCalendar(connection.importUrl, {
       fetchImpl: options.fetchImpl || undiciFetch,
       lookupImpl: options.lookupImpl || lookup,
       allowLocal: options.allowLocal ?? process.env.ALLOW_LOCAL_CALENDAR_URLS === 'true',
+      metrics,
     });
+    const downloadMs = Date.now() - downloadStart;
+
+    const parseStart = Date.now();
     const parsed = parseICalendar(text);
+    const parseMs = Date.now() - parseStart;
 
     // If another worker took over the lease while the feed was downloading,
     // discard this older snapshot instead of committing it over newer data.
@@ -236,6 +259,7 @@ export async function syncCalendarConnection(connectionId, options = {}) {
       })),
     ];
 
+    const planStart = Date.now();
     const plan = planCalendarSync({
       incoming: parsed.events,
       existingEvents,
@@ -243,6 +267,7 @@ export async function syncCalendarConnection(connectionId, options = {}) {
       now,
       initialSkipped: parsed.skipped,
     });
+    const planMs = Date.now() - planStart;
 
     const conflictsByUid = new Map();
     for (const conflict of plan.conflicts) {
@@ -251,6 +276,7 @@ export async function syncCalendarConnection(connectionId, options = {}) {
     }
 
     const newConflictNotifications = [];
+    const txStart = Date.now();
     await prisma.$transaction(async (tx) => {
       const savedByUid = new Map();
       for (const operation of plan.upserts) {
@@ -354,6 +380,25 @@ export async function syncCalendarConnection(connectionId, options = {}) {
       timeout: 30000,
       maxWait: 10000,
     });
+    const txMs = Date.now() - txStart;
+
+    console.log(JSON.stringify({
+      event: 'calendar-sync-connection',
+      connectionId,
+      platform: connection.platform,
+      apartmentId: connection.apartmentId,
+      httpStatus: metrics.httpStatus ?? null,
+      etag: metrics.etag ?? null,
+      lastModified: metrics.lastModified ?? null,
+      payloadBytes: metrics.payloadBytes ?? 0,
+      downloadMs, parseMs, planMs, txMs,
+      eventsIn: parsed.total,
+      eventsOut: parsed.events.length,
+      upserts: plan.upserts.length,
+      missing: plan.missing.length,
+      conflicts: plan.conflicts.length,
+      counts: plan.counts,
+    }));
 
     for (const conflict of newConflictNotifications) {
       try {
@@ -366,6 +411,9 @@ export async function syncCalendarConnection(connectionId, options = {}) {
           source: 'calendar',
           tag: `calendar-conflict:${conflict.id}`,
           urgent: true,
+          // The only calendar notification that opts into web push: a new double-
+          // booking conflict is urgent enough to reach the device, not just the bell.
+          push: true,
         });
       } catch (notificationError) {
         console.error('Calendar conflict notification failed:', notificationError);
@@ -422,6 +470,7 @@ export async function syncCalendarConnection(connectionId, options = {}) {
 }
 
 export async function syncAllCalendarConnections(options = {}) {
+  const allStart = Date.now();
   const connections = await prisma.calendarConnection.findMany({
     where: { enabled: true },
     select: { id: true },
@@ -432,6 +481,12 @@ export async function syncAllCalendarConnections(options = {}) {
     // Sequential requests avoid bursting every platform at once.
     results.push(await syncCalendarConnection(connection.id, options));
   }
+  console.log(JSON.stringify({
+    event: 'calendar-sync-all',
+    connections: results.length,
+    succeeded: results.filter((r) => r.ok).length,
+    totalMs: Date.now() - allStart,
+  }));
   return {
     total: results.length,
     succeeded: results.filter((result) => result.ok).length,
