@@ -96,10 +96,47 @@ export default async function handler(req, res) {
         }
       });
 
+      // Events matched to a booking are excluded: the booking itself already
+      // holds those dates in the list above.
+      const [externalEvents, manualBlocks] = await Promise.all([
+        prisma.calendarEvent.findMany({
+          where: {
+            apartmentId: { in: apartmentIds },
+            status: 'active',
+            matchedBookingId: null,
+            endDate: { gte: new Date() }
+          },
+          select: { id: true, apartmentId: true, startDate: true, endDate: true }
+        }),
+        prisma.availabilityBlock.findMany({
+          where: {
+            apartmentId: { in: apartmentIds },
+            endDate: { gte: new Date() }
+          },
+          select: { id: true, apartmentId: true, startDate: true, endDate: true }
+        })
+      ]);
+      const externalBlocks = [
+        ...externalEvents.map((event) => ({
+          id: `calendar-${event.id}`,
+          apartmentId: event.apartmentId,
+          startDate: event.startDate,
+          endDate: event.endDate,
+          status: 'active'
+        })),
+        ...manualBlocks.map((block) => ({
+          id: `block-${block.id}`,
+          apartmentId: block.apartmentId,
+          startDate: block.startDate,
+          endDate: block.endDate,
+          status: 'active'
+        }))
+      ];
+
       // Public endpoint — safe to cache for a short window (anonymous traffic, same data for all users of this admin)
       res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
 
-      return res.status(200).json({ admin, apartments, bookings });
+      return res.status(200).json({ admin, apartments, bookings: [...bookings, ...externalBlocks] });
     }
 
     if (action === 'book' && req.method === 'POST') {
@@ -169,6 +206,10 @@ export default async function handler(req, res) {
       if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
         return res.status(400).json({ message: 'التواريخ غير صالحة' });
       }
+      // Match internal bookings and imported iCal events (noon UTC). This
+      // allows a new guest to check in on another stay's checkout day.
+      start.setUTCHours(12, 0, 0, 0);
+      end.setUTCHours(12, 0, 0, 0);
       if (end <= start) {
         return res.status(400).json({ message: 'تاريخ النهاية يجب أن يكون بعد تاريخ البداية' });
       }
@@ -214,6 +255,37 @@ export default async function handler(req, res) {
       });
       if (recentForPhone >= MAX_REQUESTS_PER_PHONE_PER_HOUR) {
         return res.status(429).json({ message: 'تم استلام عدة طلبات من هذا الرقم، يرجى المحاولة لاحقاً' });
+      }
+
+      // Externally synchronized dates are not sellable through the public
+      // form either. A pending request is still allowed to meet another
+      // stay at noon (endDate is exclusive), matching the booking rules.
+      // Events matched to a booking are skipped — the booking rule covers them.
+      const [externalOverlap, blockOverlap] = await Promise.all([
+        prisma.calendarEvent.findFirst({
+          where: {
+            apartmentId,
+            status: 'active',
+            matchedBookingId: null,
+            startDate: { lt: end },
+            endDate: { gt: start },
+          },
+          select: { id: true },
+        }),
+        prisma.availabilityBlock.findFirst({
+          where: {
+            apartmentId,
+            startDate: { lt: end },
+            endDate: { gt: start },
+          },
+          select: { id: true },
+        }),
+      ]);
+      if (externalOverlap) {
+        return res.status(409).json({ message: 'هذه التواريخ محجوزة عبر منصة أخرى' });
+      }
+      if (blockOverlap) {
+        return res.status(409).json({ message: 'هذه التواريخ محجوزة حالياً' });
       }
 
       // 7. Duplicate request — same phone, same unit, overlapping dates

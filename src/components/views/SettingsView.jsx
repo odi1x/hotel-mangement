@@ -3,11 +3,12 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { useData } from '../../context/DataContext';
-import {  Save, Plus, Trash2, Building2, Shield , BellRing, Bell, UploadCloud, Check, Loader2, Image as ImageIcon, FileText, Settings } from 'lucide-react';
+import {  Save, Plus, Trash2, Building2, Shield , BellRing, Bell, UploadCloud, Check, Loader2, Image as ImageIcon, FileText, Settings, RefreshCw } from 'lucide-react';
 import { ACCENTS, applyAccent, getAccentId } from '../../lib/accent';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import StaffManagement from './settings/StaffManagement';
+import CalendarSyncSettings from './settings/CalendarSyncSettings';
 import SegmentedControl from '../ui/SegmentedControl';
 
 const NOTIF_CATEGORIES = [
@@ -410,6 +411,7 @@ export default function SettingsView() {
     { value: 'system',   label: 'خيارات النظام',      shortLabel: 'النظام', icon: Settings },
   ];
   if (user?.role === 'admin') {
+    sectionOptions.push({ value: 'calendar', label: 'مزامنة التقويم', shortLabel: 'التقويم', icon: RefreshCw });
     sectionOptions.push({ value: 'staff', label: 'إدارة الموظفين', shortLabel: 'الموظفون', icon: Shield });
   }
 
@@ -425,7 +427,11 @@ export default function SettingsView() {
         />
       </div>
 
-      {activeSection === 'staff' && user?.role === 'admin' ? (
+      {activeSection === 'calendar' && user?.role === 'admin' ? (
+        <div className="pt-4 flex-1 min-h-0 overflow-y-auto">
+          <CalendarSyncSettings />
+        </div>
+      ) : activeSection === 'staff' && user?.role === 'admin' ? (
         <div className="pt-4 flex-1 min-h-0 overflow-y-auto">
           <StaffManagement />
         </div>

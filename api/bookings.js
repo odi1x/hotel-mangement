@@ -139,7 +139,10 @@ export default async function handler(req, res) {
     }
 
     else if (req.method === 'POST') {
-      const { apartmentId, residentName, residentId, phone, address, pricePerNight, totalPrice, pricingMode, source, startDate, endDate, notes, customerRequest, status } = req.body;
+      const { apartmentId, residentName, residentId, phone, address, pricePerNight, totalPrice, pricingMode, source, startDate, endDate, notes, customerRequest, status, calendarEventId: rawCalendarEventId } = req.body;
+      // Only a real string id may steer the overlap check or the conversion
+      // link; anything else is ignored.
+      const calendarEventId = typeof rawCalendarEventId === 'string' && rawCalendarEventId.trim() ? rawCalendarEventId.trim() : null;
 
       // Validate dates
       const startStr = (startDate.split && startDate.split('T')[0]) || new Date(startDate).toISOString().split('T')[0];
@@ -172,7 +175,33 @@ export default async function handler(req, res) {
         }
       });
 
-      if (overlapCount > 0) {
+      // Converting an imported external event into a real booking sends its
+      // eventId here: the source event must not block its own conversion,
+      // and it gets linked to the new booking right after creation so the
+      // next sync never recreates the stay twice.
+      const externalOverlapCount = await prisma.calendarEvent.count({
+        where: {
+          apartmentId,
+          status: 'active',
+          ...(calendarEventId ? { id: { not: calendarEventId } } : {}),
+          AND: [
+            { startDate: { lt: queryEnd } },
+            { endDate: { gt: queryStart } }
+          ]
+        }
+      });
+
+      const blockOverlapCount = await prisma.availabilityBlock.count({
+        where: {
+          apartmentId,
+          AND: [
+            { startDate: { lt: queryEnd } },
+            { endDate: { gt: queryStart } }
+          ]
+        }
+      });
+
+      if (overlapCount + externalOverlapCount + blockOverlapCount > 0) {
         return res.status(400).json({ message: 'هذه الوحدة محجوزة بالفعل في الفترة المحددة' });
       }
 
@@ -197,6 +226,21 @@ export default async function handler(req, res) {
         },
         include: { payments: true }
       });
+
+      // Conversion link: the source external event now belongs to this
+      // booking, so availability, exports, and sync treat it as one stay.
+      if (calendarEventId) {
+        const sourceEvent = await prisma.calendarEvent.findFirst({
+          where: { id: calendarEventId, userId: targetUserId, apartmentId },
+          select: { id: true },
+        });
+        if (sourceEvent) {
+          await prisma.calendarEvent.update({
+            where: { id: sourceEvent.id },
+            data: { matchedBookingId: booking.id },
+          });
+        }
+      }
 
       // Edge case: If creating a historical booking (endDate < today), instantly flag unit as needing cleaning.
       // Create notification for new booking
@@ -423,7 +467,41 @@ export default async function handler(req, res) {
         }
       });
 
-      if (overlapCount > 0) {
+      // Notes, prices, and guest details must remain editable after an
+      // imported conflict is reported. Only a changed stay needs a new
+      // external-overlap check.
+      const nextStatus = status || existing.status;
+      const becomesBlocking = nextStatus !== existing.status
+        && !['checked_out_early', 'cancelled', 'pending'].includes(nextStatus);
+      const stayChanged = apartmentId !== existing.apartmentId
+        || existing.startDate.getTime() !== start.getTime()
+        || existing.endDate.getTime() !== end.getTime()
+        || becomesBlocking;
+      // Events matched to THIS booking are its own converted source — they
+      // must never block edits of the booking they belong to.
+      const externalOverlapCount = stayChanged ? await prisma.calendarEvent.count({
+        where: {
+          apartmentId,
+          status: 'active',
+          matchedBookingId: { not: id },
+          AND: [
+            { startDate: { lt: queryEnd } },
+            { endDate: { gt: queryStart } }
+          ]
+        }
+      }) : 0;
+
+      const blockOverlapCount = stayChanged ? await prisma.availabilityBlock.count({
+        where: {
+          apartmentId,
+          AND: [
+            { startDate: { lt: queryEnd } },
+            { endDate: { gt: queryStart } }
+          ]
+        }
+      }) : 0;
+
+      if (overlapCount + externalOverlapCount + blockOverlapCount > 0) {
         return res.status(400).json({ message: 'هذه الوحدة محجوزة بالفعل في الفترة المحددة' });
       }
 

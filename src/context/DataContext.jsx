@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from './AuthContext';
 import toast from 'react-hot-toast';
@@ -31,6 +31,8 @@ export const DataProvider = ({ children }) => {
 
   const [apartments, setApartments] = useState([]);
   const [bookings, setBookings] = useState([]);
+  const [calendarEvents, setCalendarEvents] = useState([]);
+  const [availabilityBlocks, setAvailabilityBlocks] = useState([]);
   const [licenses, setLicenses] = useState([]);
   const [maintenanceIssues, setMaintenanceIssues] = useState([]);
   const [pricingRules, setPricingRules] = useState([]);
@@ -110,6 +112,51 @@ export const DataProvider = ({ children }) => {
       setBookings(res.data);
       return res.data;
     } catch (err) { console.error(err); }
+  };
+
+  const fetchCalendarEvents = async ({ force = false } = {}) => {
+    if (force) fetchCache.delete('calendar-events');
+    await fetchWithTTL(`${API_BASE_URL}/apartments?action=calendar-events`, setCalendarEvents, 'calendar-events');
+  };
+
+  const fetchAvailabilityBlocks = async ({ force = false } = {}) => {
+    if (force) fetchCache.delete('calendar-blocks');
+    await fetchWithTTL(`${API_BASE_URL}/apartments?action=calendar-blocks`, setAvailabilityBlocks, 'calendar-blocks');
+  };
+
+  // Refresh any connection whose last sync is older than ~10 minutes, then
+  // reload calendar events + blocks so the grids reflect the new data.
+  // The server action is owner-only (403 otherwise), so non-admins just get
+  // the event/block refresh without triggering a sync.
+  const syncStaleCalendar = async () => {
+    try {
+      if (isAdmin) {
+        await axios.post(`${API_BASE_URL}/apartments?action=calendar`, { action: 'sync-stale' });
+      }
+      await fetchCalendarEvents({ force: true });
+      await fetchAvailabilityBlocks({ force: true });
+    } catch (err) {
+      console.error('Stale calendar sync failed:', err);
+    }
+  };
+
+  // The fetch helpers above are not memoized, so syncStaleCalendar's identity
+  // changes on every render. The poll effects below must not re-run each time
+  // (the interval would be torn down and recreated, never firing), so the
+  // latest function is read through a ref instead of a dependency.
+  const syncStaleRef = useRef(syncStaleCalendar);
+  useEffect(() => { syncStaleRef.current = syncStaleCalendar; });
+
+  // Manual date blocks: availability-only closures (no guest, no money).
+  const addAvailabilityBlock = async (blockData) => {
+    const res = await axios.post(`${API_BASE_URL}/apartments?action=calendar`, { action: 'create-block', ...blockData });
+    setAvailabilityBlocks((prev) => [...prev, res.data]);
+    return res.data;
+  };
+
+  const deleteAvailabilityBlock = async (id) => {
+    await axios.delete(`${API_BASE_URL}/apartments?action=calendar-blocks`, { params: { id } });
+    setAvailabilityBlocks((prev) => prev.filter((block) => block.id !== id));
   };
 
   const fetchMaintenance = async () => {
@@ -416,6 +463,8 @@ export const DataProvider = ({ children }) => {
       // Core data everyone needs
       fetchApartments(),
       fetchBookings(), // full history for Balances/Excel export
+      fetchCalendarEvents(),
+      fetchAvailabilityBlocks(),
       fetchLicenses(),
       // Permission-gated data
       ...(shouldFetchMaintenance ? [fetchMaintenance()] : []),
@@ -428,11 +477,42 @@ export const DataProvider = ({ children }) => {
     Promise.all(jobs).finally(() => setLoading(false));
   }, [token, shouldFetchMaintenance, shouldFetchPricing, shouldFetchExpenses, shouldFetchCleaning, shouldFetchCleaningTemplates, shouldFetchPartners]);
 
-  // Analytics fetch — gated and dependent on filter
+  // Background poll: sync any stale connections roughly every 10 minutes so
+  // inbound platform changes surface without the user opening Settings.
   useEffect(() => {
-    if (token && shouldFetchAnalytics) fetchAnalytics();
+    if (!token) return;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      syncStaleRef.current();
+    }, 10 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [token]);
+
+  // Visibility change: refresh when the user returns to the tab, so a
+  // connection that went stale while the tab was backgrounded catches up.
+  useEffect(() => {
+    if (!token) return;
+    const VISIBILITY_THROTTLE_MS = 5 * 60 * 1000;
+    let lastSyncAt = 0;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSyncAt < VISIBILITY_THROTTLE_MS) return;
+      lastSyncAt = now;
+      syncStaleRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [token]);
+
+  // Analytics fetch — gated and dependent on filter. `loading` flips to false
+  // only after the bootstrap (including fetchBookings) settles, so gating on it
+  // fetches exactly once on page load: the bookings [] → [data] transition no
+  // longer double-fires it, while later bookings/filter changes still refresh.
+  useEffect(() => {
+    if (token && shouldFetchAnalytics && !loading) fetchAnalytics();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, analyticsFilter, bookings, shouldFetchAnalytics]);
+  }, [token, analyticsFilter, bookings, shouldFetchAnalytics, loading]);
 
   const addApartment = async (apartmentData) => {
     try {
@@ -643,6 +723,13 @@ export const DataProvider = ({ children }) => {
       apartments,
       licenses,
       bookings,
+      calendarEvents,
+      fetchCalendarEvents,
+      syncStaleCalendar,
+      availabilityBlocks,
+      fetchAvailabilityBlocks,
+      addAvailabilityBlock,
+      deleteAvailabilityBlock,
       analytics,
       analyticsFilter,
       setAnalyticsFilter,

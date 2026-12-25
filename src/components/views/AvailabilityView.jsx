@@ -1,6 +1,7 @@
 import {  useState, useMemo , useRef, useEffect, useCallback, Fragment } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, ChevronLeft, Calendar, Plus, Home, User, Phone, Receipt, X, MessageSquare, Filter, Wallet, MessageCircle, GanttChart, LayoutGrid } from 'lucide-react';
+import { ChevronRight, ChevronLeft, Calendar, Plus, Home, User, Phone, Receipt, X, MessageSquare, Filter, Wallet, MessageCircle, GanttChart, LayoutGrid, Ban, ExternalLink, CalendarPlus } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useData } from '../../context/DataContext';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -11,6 +12,8 @@ import { floorDay, positionStays, blockedNights, freeBounds, clampRange } from '
 import { applyOrder, loadOrder, saveOrder, orderScope, locationKey, moveWithin, NO_LOCATION } from '../../lib/availabilityOrder';
 import { stayTone } from '../../lib/stayTone';
 import useOrderDrag from '../../lib/useOrderDrag';
+import { mergeCalendarStays } from '../../lib/calendarEvents';
+import BlockDatesModal from '../ui/BlockDatesModal';
 import PaymentStatusBadge from '../ui/PaymentStatusBadge';
 import PaymentLedgerModal from '../ui/PaymentLedgerModal';
 import OrderGrip from '../ui/OrderGrip';
@@ -20,12 +23,11 @@ import MonthlyGridSchedule from './MonthlyGridSchedule';
 const EMPTY_ORDER = { locations: [], units: {} };
 
 export default function AvailabilityView({ openBookingForm }) {
-  const { apartments, bookings, updateBooking, loading } = useData();
+  const { apartments, bookings, calendarEvents, availabilityBlocks, updateBooking, deleteAvailabilityBlock, loading } = useData();
   const { user } = useAuth();
   const canSeePrices = user?.role === 'admin' || user?.permissions?.canViewPrices !== false;
   const { darkMode } = useTheme();
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [viewMode, setViewMode] = useState('month');
   // Which LAYOUT the page renders: the timeline strip ('timeline', the
   // default and unchanged) or the per-unit month grid ('monthly').
   const [layout, setLayout] = useState('timeline');
@@ -40,32 +42,36 @@ export default function AvailabilityView({ openBookingForm }) {
   const pad2 = (n) => String(n).padStart(2, '0');
   const fmtDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
+  // External events and manual blocks occupy dates exactly like bookings,
+  // but remain availability-only records with no guest ledger or totals.
+  const availabilityBookings = useMemo(
+    () => mergeCalendarStays(bookings, calendarEvents, availabilityBlocks),
+    [bookings, calendarEvents, availabilityBlocks]
+  );
+
   // Modals state
   const [selectedDayBookings, setSelectedDayBookings] = useState(null); // { date, bookings }
   const [selectedBookingDetails, setSelectedBookingDetails] = useState(null);
   const [ledgerBooking, setLedgerBooking] = useState(null);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [blockModalOpen, setBlockModalOpen] = useState(false);
+  // Prefill for the block modal — set when a dragged range in the monthly
+  // grid chooses "block" instead of "book"; null means the standalone
+  // header button (timeline) opened it empty.
+  const [blockModalInitial, setBlockModalInitial] = useState(null);
+  // The monthly grid's drag ends in a choice: { apartmentId, startDate,
+  // endDate } while the "booking or block" prompt is open, else null.
+  const [rangeChoice, setRangeChoice] = useState(null);
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
 
   const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
-  // ---- View mode: week / half-month / month ----
+  // ---- The visible span (a rolling 30-day window) ----
   const range = useMemo(() => {
     const d = new Date(currentDate);
-    const mk = (yy, mm, dd) => new Date(yy, mm, dd);
-    if (viewMode === 'week') {
-      const start = new Date(d); start.setDate(d.getDate() - d.getDay());
-      return Array.from({ length: 7 }, (_, i) => mk(start.getFullYear(), start.getMonth(), start.getDate() + i));
-    }
-    if (viewMode === 'half') {
-      const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      const first = d.getDate() <= 15;
-      const s = first ? 1 : 16, e = first ? 15 : dim;
-      return Array.from({ length: e - s + 1 }, (_, i) => mk(d.getFullYear(), d.getMonth(), s + i));
-    }
     // Month mode is a rolling 30-day view starting 3 days before `currentDate`,
     // NOT the calendar month 1-30. Past bookings matter far less than the near
     // future, so we anchor slightly behind today and show the next ~27 days.
@@ -73,7 +79,7 @@ export default function AvailabilityView({ openBookingForm }) {
     const start = new Date(d);
     start.setDate(d.getDate() - 3);
     return Array.from({ length: 30 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
-  }, [currentDate, viewMode]);
+  }, [currentDate]);
 
   const rangeStart = range[0];
   const rangeEnd = range[range.length - 1];
@@ -88,9 +94,7 @@ export default function AvailabilityView({ openBookingForm }) {
       setCurrentDate(d);
       return;
     }
-    if (viewMode === 'week') d.setDate(d.getDate() + dir * 7);
-    else if (viewMode === 'half') d.setDate(d.getDate() + dir * 15);
-    else d.setDate(d.getDate() + dir * 30); // month = rolling 30-day window
+    d.setDate(d.getDate() + dir * 30); // timeline = rolling 30-day window
     setCurrentDate(d);
   };
   const handlePrevMonth = () => shiftRange(1);   // RTL: chevron-right = forward
@@ -159,6 +163,7 @@ export default function AvailabilityView({ openBookingForm }) {
 
   const canEdit = user?.role === 'admin' || user?.permissions?.canEdit;
   const canBook = user?.role === 'admin' || user?.permissions?.canBook;
+  const isAdminUser = user?.role === 'admin';
   const shortDate = (d) => new Date(d).toLocaleDateString('ar-EG', {
     day: 'numeric', month: 'short', year: 'numeric'
   });
@@ -312,12 +317,12 @@ export default function AvailabilityView({ openBookingForm }) {
     const d0 = floorDay(rangeStart);
     const dEnd = floorDay(rangeEnd);
     visibleUnits.forEach((u) => {
-      const list = bookings.filter((b) => b.apartmentId === u.id);
+      const list = availabilityBookings.filter((b) => b.apartmentId === u.id);
       const { items, laneCount } = positionStays(list, d0, dEnd);
       map.set(u.id, { items, laneCount, blocked: blockedNights(list, d0, dEnd) });
     });
     return map;
-  }, [bookings, rangeStart, rangeEnd, visibleUnits]);
+  }, [availabilityBookings, rangeStart, rangeEnd, visibleUnits]);
 
   // A drag may only run over nights that are still free.
   const startDrag = useCallback((unit, i) => {
@@ -345,7 +350,38 @@ export default function AvailabilityView({ openBookingForm }) {
     ? apartments.find(a => a.id === detailBooking.apartmentId)
     : null;
   const detailTotals = detailBooking ? computeBookingTotals(detailBooking) : null;
-  const waUrl = detailBooking ? buildWhatsAppUrl(detailBooking.phone) : '';
+  const waUrl = detailBooking && !detailBooking.isCalendarExternal && !detailBooking.isAvailabilityBlock ? buildWhatsAppUrl(detailBooking.phone) : '';
+  const isExternalCalendarStay = !!detailBooking?.isCalendarExternal;
+  const isAvailabilityBlock = !!detailBooking?.isAvailabilityBlock;
+
+  // Turn an imported external event into a real booking: the form opens
+  // prefilled (unit, dates, source, notes) and the API links the source
+  // event to the new booking so the stay never appears twice.
+  const convertExternalToBooking = () => {
+    const stay = detailBooking;
+    if (!stay?.calendarEventId) return;
+    closeDetails();
+    openBookingForm({
+      apartmentId: stay.apartmentId,
+      startDate: stay.startDate,
+      endDate: stay.endDate,
+      notes: stay.notes || '',
+      source: stay.source,
+      calendarEventId: stay.calendarEventId,
+    });
+  };
+
+  const unblockDates = async () => {
+    const block = detailBooking;
+    if (!block?.blockId) return;
+    try {
+      await deleteAvailabilityBlock(block.blockId);
+      closeDetails();
+      toast.success('تم إلغاء الحظر وفتحت التواريخ');
+    } catch (e) {
+      toast.error(e?.response?.data?.message || 'تعذر إلغاء الحظر');
+    }
+  };
 
   const openDetails = (booking) => {
     setEditingNote(false);
@@ -378,18 +414,20 @@ export default function AvailabilityView({ openBookingForm }) {
     <div className="flex-1 min-h-0 h-full w-full bg-canvas dark:bg-surface-dark rounded-lg border border-hairline dark:border-hairline-dark overflow-hidden flex flex-col">
       <span className="sr-only" aria-live="polite">{unitDrag.liveMessage}</span>
       <div className="p-3 md:p-4 border-b border-hairline-soft dark:border-hairline-dark flex flex-col gap-2 md:flex-row md:items-center md:gap-4 bg-canvas dark:bg-surface-dark">
-        {/* Cluster 1 — identity, navigation, span. On a phone this is the
-            first row; the layout switcher sits on its own row below. */}
+        {/* Cluster 1 — the dates lead the bar: the visible range (or the
+            month, in the monthly grid) first, then navigation with Today,
+            then the layout switch. The week / half-month span switch is
+            gone; the timeline is always the rolling 30-day window. */}
         <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1 md:flex-none">
-          <h3 className="font-semibold text-ink dark:text-white flex items-center gap-1 md:gap-2 text-xs md:text-lg tracking-tight leading-tight whitespace-nowrap shrink-0">
+          <h3 className="font-semibold text-ink dark:text-white flex items-center gap-1 md:gap-2 text-xs md:text-lg tracking-tight leading-tight whitespace-nowrap min-w-0">
             <Calendar size={14} className="text-ink dark:text-white shrink-0 md:hidden" />
             <Calendar size={20} className="text-ink dark:text-white shrink-0 hidden md:block" />
             {layout === 'monthly' ? (
-              <span className="me-4">{monthYearLabel}</span>
+              <span className="truncate min-w-0">{monthYearLabel}</span>
             ) : (
               <>
-                <span className="md:hidden">{rangeLabelShort}</span>
-                <span className="hidden md:inline me-4">{rangeLabel}</span>
+                <span className="md:hidden truncate min-w-0">{rangeLabelShort}</span>
+                <span className="hidden md:inline truncate min-w-0">{rangeLabel}</span>
               </>
             )}
           </h3>
@@ -406,30 +444,7 @@ export default function AvailabilityView({ openBookingForm }) {
             <button onClick={handlePrevMonth} className="p-1 hover:bg-surface-soft dark:hover:bg-hairline-dark rounded text-muted hover:text-ink dark:hover:text-white transition-colors"><ChevronLeft size={14} className="md:hidden" /><ChevronLeft size={18} className="hidden md:block" /></button>
           </div>
 
-          {/* Span: an inline mode switch, not a tab bar — the same grid,
-              shown over a different span. The monthly layout always shows a
-              whole calendar month, so it has no span to switch. */}
-          {layout === 'timeline' && (
-            <SegmentedControl
-              options={[
-                { value: 'week', label: 'أسبوع' },
-                { value: 'half', label: 'نصف شهر', shortLabel: 'نصف' },
-                { value: 'month', label: 'شهر' },
-              ]}
-              value={viewMode}
-              onChange={setViewMode}
-              ariaLabel="نطاق عرض التوفر"
-              role="radiogroup"
-              size="sm"
-              className="shrink-0 flex-1 md:flex-none min-w-0"
-              itemClassName="text-2xs md:text-xs px-1.5 md:px-3 flex-1 md:flex-none text-center"
-            />
-          )}
-        </div>
-
-        {/* Cluster 2 — the layout switcher (a real tab bar: it swaps the
-            whole content area) plus the filter sheet trigger. */}
-        <div className="flex items-center gap-2 md:gap-4 flex-1 md:flex-none justify-end">
+          {/* Layout switch — the timeline strip or the monthly grid. */}
           <SegmentedControl
             options={[
               { value: 'timeline', label: 'عرض الجدول الزمني', shortLabel: 'زمني', icon: GanttChart, controls: 'availability-panel' },
@@ -438,14 +453,29 @@ export default function AvailabilityView({ openBookingForm }) {
             value={layout}
             onChange={setLayout}
             ariaLabel="طريقة عرض جدول التوفر"
-            className="flex-1 md:flex-none min-w-0"
-            itemClassName="flex-1 md:flex-none justify-center text-2xs md:text-xs px-2 md:px-3"
+            className="shrink-0"
+            itemClassName="justify-center text-2xs md:text-xs px-2 md:px-3"
           />
+        </div>
 
+        {/* Cluster 2 — the action buttons, anchored to the end of the bar.
+            The block button belongs to the timeline only: in the monthly
+            grid a dragged range offers "booking or block" itself. */}
+        <div className="flex items-center gap-2 md:gap-4 md:flex-none md:ms-auto">
           <div className="flex items-center space-x-reverse space-x-4 shrink-0">
-            <p className="badge-pill text-muted dark:text-body-dark hidden lg:inline-flex">
-              {layout === 'monthly' ? 'انقر على يوم فارغ لإنشاء حجز' : 'اسحب على الخلايا الفارغة لإنشاء حجز'}
-            </p>
+            {isAdminUser && layout === 'timeline' && (
+              <button
+                type="button"
+                onClick={() => { setBlockModalInitial(null); setBlockModalOpen(true); }}
+                className="btn-secondary h-8 md:h-9 px-2 md:px-3 text-xs shrink-0"
+                title="حظر تواريخ"
+                aria-label="حظر تواريخ"
+              >
+                <Ban size={14} className="md:hidden" />
+                <Ban size={15} className="hidden md:block" />
+                <span className="hidden md:inline">حظر تواريخ</span>
+              </button>
+            )}
             <div className="relative" ref={filterRef}>
               <button
                 onClick={() => { setPickerMonth(new Date(currentDate)); setFilterOpen(o => !o); }}
@@ -571,10 +601,10 @@ export default function AvailabilityView({ openBookingForm }) {
         </div>
         )
       ) : layout === 'monthly' ? (
-        <div id="availability-panel" role="tabpanel">
+        <div id="availability-panel" role="tabpanel" className="flex-1 min-h-0 overflow-y-auto bg-canvas dark:bg-surface-dark select-none pt-2 md:pt-0 pb-24 md:pb-0">
           <MonthlyGridSchedule
             groups={visibleGroups}
-            bookings={bookings}
+            bookings={availabilityBookings}
             month={currentDate}
             darkMode={darkMode}
             canSeePrices={canSeePrices}
@@ -584,13 +614,14 @@ export default function AvailabilityView({ openBookingForm }) {
             onReorderLocations={handleLocationReorder}
             onOpenBooking={({ apartmentId, startDate, endDate }) =>
               openBookingForm({ apartmentId, startDate, ...(endDate ? { endDate } : {}) })}
+            onRangeSelected={setRangeChoice}
             onOpenBookingDetails={openDetails}
           />
         </div>
       ) : (() => {
         const wd = ['أحد','إثن','ثلا','أرب','خمي','جمع','سبت'];
         const N = range.length;
-        const minCol = viewMode === 'week' ? 90 : viewMode === 'half' ? 60 : 40;
+        const minCol = 40;
         const rowH = 46;
 
         // Unit column narrower on mobile (108px) than desktop (172px) so
@@ -717,7 +748,7 @@ export default function AvailabilityView({ openBookingForm }) {
                       // of its room: black for the ones still to come,
                       // grey for the ones that are over, and the accent
                       // for the room somebody is in right now.
-                      const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, darkMode });
+                      const tone = stayTone({ pending: isPending, current: isCurrent, past: isPast, blocked: b.isAvailabilityBlock, darkMode });
 
                       const style = {
                         gridColumn: `${2 + it.from} / span ${it.to - it.from + 1}`,
@@ -741,10 +772,14 @@ export default function AvailabilityView({ openBookingForm }) {
                         ...(isPending
                           ? {}
                           : { backgroundColor: tone.bg, color: tone.tx, border: `1px solid ${tone.bd}` }),
+                        ...(b.isAvailabilityBlock ? {
+                          backgroundImage: `repeating-linear-gradient(45deg, transparent, transparent 2px, ${darkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)'} 2px, ${darkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)'} 4px)`,
+                          backgroundSize: '6px 6px',
+                        } : {}),
                       };
                       const nights = Math.max(1, it.endDay - it.startDay);
-                      const statusTxt = isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
-                      const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices ? `${b.pricePerNight} ر.س/ليلة · ` : ''}${statusTxt}`;
+                      const statusTxt = b.isAvailabilityBlock ? 'محظور يدوياً' : isPending ? 'طلب معلّق' : isCurrent ? 'مقيم حالياً' : isPast ? 'مغادر' : 'قادم';
+                      const tip = `${apt.name} — ${b.residentName}\n${new Date(b.startDate).toLocaleDateString('ar-EG')} ← ${new Date(b.endDate).toLocaleDateString('ar-EG')} · ${nights} ليالٍ\n${canSeePrices && !b.isCalendarExternal && !b.isAvailabilityBlock ? `${b.pricePerNight} ر.س/ليلة · ` : ''}${statusTxt}`;
                       return (
                         <div
                           key={b.id}
@@ -755,7 +790,7 @@ export default function AvailabilityView({ openBookingForm }) {
                           className={`stay-pill ord-part flex items-center gap-1 pr-2.5 pl-2 text-[12px] font-semibold cursor-pointer hover:brightness-95 ${isPending ? 'bg-transparent text-muted border border-dashed border-hairline dark:text-body-dark dark:border-[#4a463f]' : ''}`}
                           style={style}
                         >
-                          {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-white/90 shrink-0" title="مقيم حالياً"></span>}
+                          {isCurrent && !b.isAvailabilityBlock && <span className="w-1.5 h-1.5 rounded-full bg-white/90 shrink-0" title="مقيم حالياً"></span>}
                           <span className="stay-pill-label flex items-center gap-1 min-w-0">
                             <span className="truncate">{b.residentName}</span>
                             {isPending && <span className="text-2xs opacity-70 shrink-0">(معلّق)</span>}
@@ -804,7 +839,7 @@ export default function AvailabilityView({ openBookingForm }) {
                           </span>
                           {booking.status === 'pending' ? (
                             <span className="badge-pill text-muted border border-dashed border-hairline dark:border-[#3a3a3a]">طلب معلق</span>
-                          ) : canSeePrices ? (
+                          ) : canSeePrices && !booking.isCalendarExternal && !booking.isAvailabilityBlock ? (
                             <span className="badge-pill font-semibold">{booking.pricePerNight} ر.س</span>
                           ) : null}
                         </div>
@@ -846,7 +881,7 @@ export default function AvailabilityView({ openBookingForm }) {
 
             {/* Header */}
             <div className="px-4 py-3 md:px-5 md:py-4 border-b border-hairline-soft dark:border-hairline-dark flex justify-between items-center shrink-0">
-              <h2 className="text-base md:text-xl font-semibold tracking-tight text-ink dark:text-white">تفاصيل الحجز</h2>
+              <h2 className="text-base md:text-xl font-semibold tracking-tight text-ink dark:text-white">{isAvailabilityBlock ? 'حظر يدوي' : isExternalCalendarStay ? 'حجز من تقويم خارجي' : 'تفاصيل الحجز'}</h2>
               <button onClick={closeDetails} className="icon-action shrink-0" aria-label="إغلاق">
                 <X size={20} />
               </button>
@@ -864,40 +899,65 @@ export default function AvailabilityView({ openBookingForm }) {
                   </div>
                 </div>
                 <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl">
-                  <div className="text-xs text-muted dark:text-body-dark flex items-center gap-1 mb-1"><User size={12} /> اسم النزيل</div>
+                  <div className="text-xs text-muted dark:text-body-dark flex items-center gap-1 mb-1"><User size={12} /> {isExternalCalendarStay ? 'المصدر / الحدث' : 'اسم النزيل'}</div>
                   <div className="font-semibold text-ink dark:text-white truncate">{detailBooking.residentName}</div>
                 </div>
 
-                {/* Phone + quick comms */}
-                <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl flex items-center justify-between gap-2 sm:col-span-2">
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    <Phone size={13} className="text-muted dark:text-body-dark shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs text-muted dark:text-body-dark">رقم التواصل</div>
-                      <div className="font-semibold text-ink dark:text-white truncate" dir="ltr">{sanitizePhone(detailBooking.phone)}</div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {waUrl && (
+                {/* Phone + quick comms for internal bookings; external feeds
+                    expose only their source, never fabricated contact data. */}
+                {(isExternalCalendarStay || isAvailabilityBlock) ? (
+                  <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl sm:col-span-2">
+                    <div className="text-xs text-muted dark:text-body-dark flex items-center gap-1 mb-1"><Calendar size={12} /> {isAvailabilityBlock ? 'الحظر' : 'إدارة الحجز'}</div>
+                    <div className="text-sm font-semibold text-ink dark:text-white">{detailBooking.source}</div>
+                    {isAvailabilityBlock ? (
+                      <p className="text-xs text-muted dark:text-body-dark mt-1">الحظر يغلق التواريخ في جدول التوفر ورابط الحجز العام وتصدير التقويم، دون إنشاء نزيل أو مبالغ. إلغاء الحظر يفتحها مرة أخرى.</p>
+                    ) : (
+                      <p className="text-xs text-muted dark:text-body-dark mt-1">عدّل الحجز أو ألغِه في المنصة الأصلية، ثم ستنعكس التغييرات هنا بعد المزامنة. أو حوّله إلى حجز كامل ببيانات نزيل.</p>
+                    )}
+                    {detailBooking.reservationUrl && (
                       <a
-                        href={waUrl}
+                        href={detailBooking.reservationUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-accent-soft text-accent-strong text-xs font-semibold hover:bg-accent/15 transition-colors"
+                        className="inline-flex items-center gap-1.5 mt-2 text-xs font-semibold link-accent"
+                        dir="ltr"
                       >
-                        <MessageCircle size={14} />
-                        <span>واتساب</span>
+                        <ExternalLink size={13} />
+                        <span className="truncate max-w-full">{detailBooking.reservationUrl}</span>
                       </a>
                     )}
-                    <a
-                      href={`tel:${sanitizePhone(detailBooking.phone).replace(/\s/g, '')}`}
-                      className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-surface-soft dark:bg-surface-dark-elevated text-body dark:text-body-dark hover:text-ink dark:hover:text-white transition-colors"
-                      aria-label="اتصال"
-                    >
-                      <Phone size={15} />
-                    </a>
                   </div>
-                </div>
+                ) : (
+                  <div className="p-3 bg-surface-card dark:bg-surface-dark-elevated rounded-xl flex items-center justify-between gap-2 sm:col-span-2">
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <Phone size={13} className="text-muted dark:text-body-dark shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs text-muted dark:text-body-dark">رقم التواصل</div>
+                        <div className="font-semibold text-ink dark:text-white truncate" dir="ltr">{sanitizePhone(detailBooking.phone)}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {waUrl && (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-accent-soft text-accent-strong text-xs font-semibold hover:bg-accent/15 transition-colors"
+                        >
+                          <MessageCircle size={14} />
+                          <span>واتساب</span>
+                        </a>
+                      )}
+                      <a
+                        href={`tel:${sanitizePhone(detailBooking.phone).replace(/\s/g, '')}`}
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-surface-soft dark:bg-surface-dark-elevated text-body dark:text-body-dark hover:text-ink dark:hover:text-white transition-colors"
+                        aria-label="اتصال"
+                      >
+                        <Phone size={15} />
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Dates */}
@@ -914,7 +974,7 @@ export default function AvailabilityView({ openBookingForm }) {
               </div>
 
               {/* Financial summary */}
-              {canSeePrices && (
+              {canSeePrices && !isExternalCalendarStay && !isAvailabilityBlock && (
                 <div className="p-4 bg-surface-soft dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft rounded-xl space-y-2">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-sm font-bold text-ink dark:text-white flex items-center gap-1"><Receipt size={13} /> الملخّص المالي</span>
@@ -952,9 +1012,9 @@ export default function AvailabilityView({ openBookingForm }) {
               <div className="p-4 bg-surface-soft dark:bg-surface-dark-elevated border border-hairline dark:border-hairline-dark-soft rounded-xl">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span className="text-xs text-muted dark:text-body-dark flex items-center gap-1">
-                    <MessageSquare size={12} /> ملاحظة النزيل
+                    <MessageSquare size={12} /> {isExternalCalendarStay ? 'وصف الحدث الخارجي' : 'ملاحظة النزيل'}
                   </span>
-                  {canEdit && !editingNote && (
+                  {canEdit && !isExternalCalendarStay && !isAvailabilityBlock && !editingNote && (
                     <button
                       type="button"
                       onClick={startNoteEdit}
@@ -1005,26 +1065,59 @@ export default function AvailabilityView({ openBookingForm }) {
 
             {/* Actions footer — 44px tap targets, stacked on mobile */}
             <div className="p-4 border-t border-hairline-soft dark:border-hairline-dark flex flex-col sm:flex-row gap-2 shrink-0">
-              {canSeePrices && (
-                <button
-                  onClick={() => setLedgerBooking(detailBooking)}
-                  className="btn-accent h-11 w-full sm:flex-1 text-sm"
-                >
-                  <Wallet size={16} />
-                  <span>تسجيل دفعة</span>
-                </button>
-              )}
-              {canEdit && (
-                <button
-                  onClick={() => {
-                    const bookingToEdit = detailBooking;
-                    closeDetails();
-                    openBookingForm(bookingToEdit);
-                  }}
-                  className="btn-primary h-11 w-full sm:w-auto px-5 text-sm"
-                >
-                  تعديل الحجز
-                </button>
+              {isExternalCalendarStay ? (
+                <>
+                  {detailBooking.reservationUrl && (
+                    <a
+                      href={detailBooking.reservationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary h-11 w-full sm:flex-1 text-sm"
+                    >
+                      <ExternalLink size={16} />
+                      <span>فتح الحجز في المنصة</span>
+                    </a>
+                  )}
+                  {canBook && detailBooking.calendarEventId && (
+                    <button onClick={convertExternalToBooking} className="btn-primary h-11 w-full sm:flex-1 text-sm">
+                      <CalendarPlus size={16} />
+                      <span>تحويل إلى حجز</span>
+                    </button>
+                  )}
+                </>
+              ) : isAvailabilityBlock ? (
+                isAdminUser ? (
+                  <button onClick={unblockDates} className="btn-primary h-11 w-full text-sm">
+                    <Ban size={16} />
+                    <span>إلغاء الحظر</span>
+                  </button>
+                ) : (
+                  <p className="text-xs text-muted dark:text-body-dark text-center w-full">هذا حظر يدوي لإغلاق التواريخ؛ لا ينشئ سجل نزيل أو حسابات مالية.</p>
+                )
+              ) : (
+                <>
+                  {canSeePrices && (
+                    <button
+                      onClick={() => setLedgerBooking(detailBooking)}
+                      className="btn-accent h-11 w-full sm:flex-1 text-sm"
+                    >
+                      <Wallet size={16} />
+                      <span>تسجيل دفعة</span>
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button
+                      onClick={() => {
+                        const bookingToEdit = detailBooking;
+                        closeDetails();
+                        openBookingForm(bookingToEdit);
+                      }}
+                      className="btn-primary h-11 w-full sm:w-auto px-5 text-sm"
+                    >
+                      تعديل الحجز
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1038,6 +1131,65 @@ export default function AvailabilityView({ openBookingForm }) {
           booking={bookings.find(b => b.id === ledgerBooking.id) || ledgerBooking}
           apartment={apartments.find(a => a.id === ledgerBooking.apartmentId)}
           onClose={() => setLedgerBooking(null)}
+        />
+      )}
+
+      {/* Range choice — a drag in the monthly grid ends here: the same
+          selected range becomes a booking or a block, the operator picks. */}
+      {rangeChoice && createPortal(
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex z-50 items-end p-0 md:items-center md:justify-center md:p-4" data-modal-active dir="rtl">
+          <div className="bg-canvas dark:bg-surface-dark rounded-t-2xl md:rounded-xl w-full max-w-sm shadow-soft border border-hairline dark:border-hairline-dark-soft overflow-hidden flex flex-col max-h-[92vh] anim-sheet">
+            <div className="px-4 py-3 md:px-5 md:py-4 border-b border-hairline-soft dark:border-hairline-dark">
+              <h2 className="text-base md:text-lg font-semibold tracking-tight text-ink dark:text-white">ماذا تريد أن تفعل بهذه التواريخ؟</h2>
+              <p className="text-xs text-muted dark:text-body-dark mt-1">
+                {apartments.find((a) => a.id === rangeChoice.apartmentId)?.name || 'الوحدة'} · {shortDate(rangeChoice.startDate)} ← {shortDate(rangeChoice.endDate)}
+              </p>
+            </div>
+            <div className="p-4 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const { apartmentId, startDate, endDate } = rangeChoice;
+                  setRangeChoice(null);
+                  openBookingForm({ apartmentId, startDate, endDate });
+                }}
+                className="w-full flex items-center gap-3 p-3 rounded-xl border border-hairline dark:border-hairline-dark-soft bg-surface-card dark:bg-surface-dark-elevated hover:border-ink dark:hover:border-white transition-colors text-right"
+              >
+                <span className="w-9 h-9 rounded-lg bg-accent-soft text-accent-strong flex items-center justify-center shrink-0"><CalendarPlus size={17} /></span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-ink dark:text-white">إنشاء حجز</span>
+                  <span className="block text-2xs text-muted dark:text-body-dark">حجز نزيل في هذه الفترة</span>
+                </span>
+              </button>
+              {isAdminUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBlockModalInitial(rangeChoice);
+                    setRangeChoice(null);
+                    setBlockModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-3 p-3 rounded-xl border border-hairline dark:border-hairline-dark-soft bg-surface-card dark:bg-surface-dark-elevated hover:border-ink dark:hover:border-white transition-colors text-right"
+                >
+                  <span className="w-9 h-9 rounded-lg bg-accent-soft text-accent-strong flex items-center justify-center shrink-0"><Ban size={17} /></span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-ink dark:text-white">حظر التواريخ</span>
+                    <span className="block text-2xs text-muted dark:text-body-dark">إغلاق الفترة دون نزيل أو مبالغ</span>
+                  </span>
+                </button>
+              )}
+              <button type="button" onClick={() => setRangeChoice(null)} className="btn-secondary w-full h-10 text-sm mt-1">إلغاء</button>
+            </div>
+          </div>
+        </div>
+      , document.body)}
+
+      {blockModalOpen && (
+        <BlockDatesModal
+          onClose={() => setBlockModalOpen(false)}
+          initialApartmentId={blockModalInitial?.apartmentId || ''}
+          initialStartDate={blockModalInitial?.startDate || ''}
+          initialEndDate={blockModalInitial?.endDate || ''}
         />
       )}
     </div>

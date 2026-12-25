@@ -8,15 +8,25 @@
  *   - black  — the stay is still to come: booked, firm, in the future.
  *   - grey   — the stay is over: it happened, it is history.
  *   - accent — somebody is in the room right now.
+ *   - rose   — a manual block: dates closed by the desk, not a guest stay.
  *
  * In the dark theme "black" becomes the paper-white of the same idea: a
  * black chip on a dark table would be a hole in it, not a statement.
  *
  * The pending request keeps its dashed outline — it is not a stay yet, it
  * is a question about one — so it has no tone of its own.
+ *
+ * Blocked is checked before current: a manual block keeps its own tone
+ * even if today falls inside it, so blocks never read as "someone is here."
  */
-export function stayTone({ pending = false, current = false, past = false, darkMode = false } = {}) {
+export function stayTone({ pending = false, current = false, past = false, blocked = false, darkMode = false } = {}) {
   if (pending) return null;
+
+  if (blocked) {
+    return darkMode
+      ? { bg: 'rgba(255,255,255,0.04)', bd: 'rgba(231,201,189,0.3)', tx: '#e7c9bd' }
+      : { bg: '#fdf2ee', bd: '#e7c9bd', tx: '#8a5a42' };
+  }
 
   if (current) {
     return {

@@ -1,6 +1,10 @@
 import prisma from '../prisma.js';
 import { verifyToken, cors } from '../utils.js';
 import { completeActiveTasksForApartment } from './admin-resources.js';
+import calendarHandler from '../server/calendar/handler.js';
+
+const CALENDAR_ACTIONS = new Set(['calendar', 'calendar-events', 'calendar-export', 'calendar-blocks']);
+export const config = { maxDuration: 60 };
 
 /**
  * /api/apartments
@@ -23,6 +27,7 @@ import { completeActiveTasksForApartment } from './admin-resources.js';
  * fields — they're ignored silently rather than throwing.
  */
 export default async function handler(req, res) {
+  if (CALENDAR_ACTIONS.has(req.query.action)) return calendarHandler(req, res);
   if (cors(req, res)) return;
 
   const user = verifyToken(req);

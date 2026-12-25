@@ -517,12 +517,42 @@
     grid-template-rows: 0fr;
   }
   .mg-collapse > * {
-    overflow: hidden;
+    /* clip, not hidden: it still trims the collapsing section, but it does
+       NOT become a scroll container — an overflow:hidden ancestor would trap
+       the unit rail's position:sticky inside a box that never scrolls. */
+    overflow: clip;
     min-height: 0;
+  }
+  /* Collapsed: the classic clipping that shrinks the section away. */
+  .mg-collapse[data-collapsed='true'] > * {
+    overflow: hidden;
   }
   @media (prefers-reduced-motion: reduce) {
     .mg-collapse {
       transition: none;
+    }
+  }
+
+  /* ---- Monthly grid unit rail (sidebar) --------------------------------
+     On desktop the rail is pinned: it sticks below the summary strip while
+     the month grid scrolls, and gets its own bounded scrollbar instead of
+     stretching the page. On mobile it stays the horizontal plate grid
+     above the calendar (where the global rule already hides scrollbars). */
+  @media (min-width: 768px) {
+    .mg-rail {
+      position: sticky;
+      top: 3rem;
+      max-height: calc(100vh - 17.5rem);
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding-inline-end: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: rgb(var(--accent-rgb) / 0.45) transparent;
+    }
+    .mg-rail::-webkit-scrollbar {
+      display: block;
+      width: 6px;
+      height: 6px;
     }
   }
 
@@ -568,8 +598,9 @@
 
   /* ---- Ordering grips ------------------------------------------------------
       A grip is a promise that the list can be arranged by hand, so it is
-      always there — but it stays quiet until a pointer comes near it. A
-      touch screen has no hover, so there it is simply always visible. */
+      always visible — quietly at rest, fully lit under the pointer. A grip
+      hidden until hover reads as "this cannot move", and the desk is
+      supposed to know the table CAN move. */
   .ord-grip {
     display: inline-flex;
     align-items: center;
@@ -592,10 +623,8 @@
     cursor: grabbing;
   }
   @media (hover: hover) and (pointer: fine) {
-    .ord-grip {
-      opacity: 0;
-    }
     .ord-row:hover > .ord-grip,
+    .ord-grip:hover,
     .ord-grip:focus-visible,
     .ord-grip[data-active='true'] {
       opacity: 1;
